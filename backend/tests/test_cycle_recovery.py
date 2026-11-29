@@ -227,7 +227,12 @@ async def test_orphaned_executing_cycle_is_reconciled_against_the_broker(
     # The next run's gate looks the order up at Alpaca by client_order_id.
     alpaca = SimpleNamespace(
         get_order_by_client_order_id=AsyncMock(
-            return_value=SimpleNamespace(id="alpaca-order-1", status="filled", filled_qty="1")
+            return_value=SimpleNamespace(
+                id="alpaca-order-1",
+                status="filled",
+                filled_qty="1",
+                average_fill_price="100.00",
+            )
         ),
         submit_order=AsyncMock(),
     )
@@ -871,7 +876,12 @@ async def test_an_approval_whose_order_reached_the_broker_is_unchanged(
     await _add_pending_order(cycle_id)
     alpaca = SimpleNamespace(
         get_order_by_client_order_id=AsyncMock(
-            return_value=SimpleNamespace(id="alpaca-order-1", status="filled", filled_qty="1")
+            return_value=SimpleNamespace(
+                id="alpaca-order-1",
+                status="filled",
+                filled_qty="1",
+                average_fill_price="100.00",
+            )
         ),
         submit_order=AsyncMock(),
     )

@@ -1081,6 +1081,33 @@ cycle attempt, `reconcile_uncertain_cycle()`:
 
 This protects against duplicate orders after a timeout or process crash.
 
+### 8.1 Fill reconciliation (#215)
+
+`submit_approved_order` only records the order's state as of the submission
+response, which is usually still `new`/`accepted` for a market order — nothing
+refreshed that row afterwards, so `broker_orders` (and the `orders` list in
+`GET /agent/scheduler/status`) could show `SUBMITTED` forever even after
+Alpaca filled the order.
+
+**Chosen trigger:** `reconcile_open_orders_for_agent()` in
+[reconcile.py](app/broker/reconcile.py) runs at the start of every watchlist
+sweep (`_run_watchlist_cycles`, both scheduled and manual), before any
+per-symbol cycle. No separate job or endpoint is needed.
+
+- It queries this agent's `BrokerOrder` rows still in `SUBMITTED`, `ACCEPTED`
+  or `PARTIALLY_FILLED` (`UNFINISHED_BROKER_ORDER_STATUSES`, `core/constants.py`).
+  If there are none, it returns immediately — no Alpaca call at all.
+- Otherwise it builds one `AlpacaClient` with the order owner's own decrypted
+  Alpaca keys and calls `reconcile_order()` per row, which now also updates
+  `average_fill_price` (previously only `status`/`filled_quantity`).
+- It never resubmits an order, and it runs whether or not the kill switch is
+  on (reading isn't trading).
+- A failed refresh (decryption error, Alpaca unreachable, one bad row) is
+  logged and the row is left unchanged; it never fails the sweep or the tick.
+- The status map (`_ALPACA_STATUS_MAP`) now also covers `pending_new`,
+  `pending_cancel`, `done_for_day` and `replaced`, which previously fell
+  through to the catch-all `RECONCILING`.
+
 ### 9.1 Recovery of orphaned cycles (#185)
 
 A process that dies mid-cycle (a Render redeploy, a free-tier restart, a crash)
