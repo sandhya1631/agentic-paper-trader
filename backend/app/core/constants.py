@@ -15,7 +15,7 @@ in Settings instead - see app/core/config.py.
 
 from __future__ import annotations
 
-from app.db.enums import CycleStatus, UserRole
+from app.db.enums import BrokerOrderStatus, CycleStatus, UserRole
 
 # --- Alpaca paper-trading endpoint ---
 # The ONLY trading endpoint this app will ever submit real orders to
@@ -27,6 +27,16 @@ ALPACA_DATA_FEED = "iex"
 ALPACA_ORDERS_PAGE_LIMIT = 500
 # Paging stops (and the read fails closed) after this many full pages, i.e. 10,000 orders.
 ALPACA_ORDERS_MAX_PAGES = 20
+
+# --- Broker orders ---
+# A row in any of these is not yet at a terminal state, so the fill-reconciliation
+# sweep (#215) keeps re-reading it from Alpaca each tick until it reaches FILLED,
+# CANCELED or REJECTED.
+UNFINISHED_BROKER_ORDER_STATUSES = (
+    BrokerOrderStatus.SUBMITTED,
+    BrokerOrderStatus.ACCEPTED,
+    BrokerOrderStatus.PARTIALLY_FILLED,
+)
 
 # --- Market data ---
 DEFAULT_WATCHLIST = ["AAPL", "NVDA", "SPY"]
