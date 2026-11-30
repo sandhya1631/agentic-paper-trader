@@ -16,6 +16,7 @@ from app.db.models import (
 from app.db.schema import (
     ensure_agent_config_llm_options,
     ensure_agent_cycle_prompt_columns,
+    ensure_agent_cycle_status_changed_at,
     ensure_policy_token_scrubbed,
     ensure_user_scheduler_column,
 )
@@ -318,3 +319,57 @@ async def test_existing_agent_configs_table_gets_the_columns(db_session):
         ("llm_keep_alive_minutes", "YES", "integer", None),
         ("llm_timeout_seconds", "YES", "integer", None),
     ]
+
+
+async def test_existing_agent_cycles_table_gets_the_status_change_timestamp(db_session):
+    """#211: existing rows stay NULL, which orphan recovery treats as old."""
+    user = User(email=f"schema-{uuid.uuid4().hex[:8]}@example.com", password_hash="x")
+    db_session.add(user)
+    await db_session.flush()
+    account = TradingAccount(
+        user_id=user.id,
+        provider="ALPACA",
+        encrypted_api_key="k",
+        encrypted_api_secret="s",
+        is_paper=True,
+    )
+    policy_set = PolicySet(version=f"P-{uuid.uuid4().hex[:8]}", limits_json={}, is_active=True)
+    db_session.add_all([account, policy_set])
+    await db_session.flush()
+    agent = AgentConfig(
+        account_id=account.id,
+        policy_set_id=policy_set.id,
+        name="Schema agent",
+        watchlist=["AAPL"],
+        strategy_version="S-001",
+        model_provider="ollama",
+        model_name="llama3.1",
+    )
+    db_session.add(agent)
+    await db_session.flush()
+    await db_session.execute(text("ALTER TABLE agent_cycles DROP COLUMN status_changed_at"))
+    await db_session.execute(
+        text(
+            "INSERT INTO agent_cycles (id, agent_id, trigger, status, started_at, "
+            "correlation_id) VALUES (:id, :agent_id, 'MANUAL', 'EXECUTING', now(), :corr)"
+        ),
+        {"id": uuid.uuid4(), "agent_id": agent.id, "corr": uuid.uuid4()},
+    )
+
+    connection = await db_session.connection()
+    await ensure_agent_cycle_status_changed_at(connection)
+    await ensure_agent_cycle_status_changed_at(connection)  # idempotent
+
+    column = (
+        await db_session.execute(
+            text(
+                "SELECT is_nullable, data_type, column_default FROM information_schema.columns "
+                "WHERE table_name = 'agent_cycles' AND column_name = 'status_changed_at'"
+            )
+        )
+    ).one()
+    assert tuple(column) == ("YES", "timestamp with time zone", None)
+    existing = (
+        await db_session.execute(text("SELECT status_changed_at FROM agent_cycles"))
+    ).scalar_one()
+    assert existing is None

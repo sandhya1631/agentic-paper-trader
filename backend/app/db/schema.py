@@ -49,6 +49,19 @@ async def ensure_agent_cycle_policy_columns(conn: AsyncConnection) -> None:
     )
 
 
+async def ensure_agent_cycle_status_changed_at(conn: AsyncConnection) -> None:
+    """Add the status-change timestamp (#211) to pre-existing databases.
+
+    Existing rows stay NULL, which orphan recovery treats as old.
+    """
+    await conn.execute(
+        text(
+            "ALTER TABLE agent_cycles "
+            "ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMP WITH TIME ZONE"
+        )
+    )
+
+
 async def ensure_user_scheduler_column(conn: AsyncConnection) -> None:
     """Add the per-user scheduler control to databases created before it existed."""
     await conn.execute(

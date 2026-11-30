@@ -139,10 +139,13 @@ async def _seed_cycle(
             agent_id=agent_id,
             trigger=trigger,
             status=status,
-            started_at=datetime.now(UTC) - timedelta(minutes=5),
+            started_at=datetime.now(UTC) - timedelta(hours=1),
             failure_code=failure_code,
             snapshot_json=snapshot,
         )
+        # A process that died an hour ago: old enough for recovery to take over even an
+        # EXECUTING cycle (#211; tests/test_executing_recovery_age.py covers young ones).
+        cycle.status_changed_at = datetime.now(UTC) - timedelta(hours=1)
         db.add(cycle)
         await db.commit()
         return cycle.id
@@ -729,6 +732,7 @@ async def _approved_cycle(
         approval.comment = comment
         cycle = await db.get(AgentCycle, cycle_id)
         cycle.status = cycle_status
+        cycle.status_changed_at = datetime.now(UTC) - timedelta(hours=1)  # long dead (#211)
         await db.commit()
     return approval_id, cycle_id
 

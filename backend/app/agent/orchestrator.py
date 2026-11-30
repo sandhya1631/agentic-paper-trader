@@ -27,7 +27,7 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import BigInteger, bindparam, case, select, text
@@ -58,6 +58,7 @@ from app.core.constants import (
     CYCLE_INTERRUPTED,
     DEFAULT_STRATEGY_VERSION,
     DYNAMIC_STRATEGY_VERSION,
+    EXECUTING_RECOVERY_MIN_AGE_SECONDS,
     LLM_UNAVAILABLE,
     ORPHANABLE_CYCLE_STATUSES,
     POLICY_VERSION,
@@ -354,7 +355,10 @@ async def _recover_orphaned_agent_cycles(
 
     - ``EXECUTING`` -> ``RECONCILING``: an order may already exist at Alpaca
       (``client_order_id`` = cycle id), so it is never resubmitted; the active-cycle
-      gate reconciles it against the broker.
+      gate reconciles it against the broker. Only once the cycle has been ``EXECUTING``
+      for ``EXECUTING_RECOVERY_MIN_AGE_SECONDS`` (#211): a run that lost its lock
+      connection may still be submitting, so a younger one is left alone and keeps
+      blocking the agent. A cycle without ``status_changed_at`` counts as old.
     - ``PENDING``/``COLLECTING``/``REASONING``/``VALIDATING`` -> ``FAILED`` with
       ``failure_code = INTERRUPTED``; nothing was submitted from these states. If the
       run is in fact still alive without its lock, its next phase check
@@ -374,8 +378,18 @@ async def _recover_orphaned_agent_cycles(
     )
     orphans = list(result.scalars().all())
     recovered: list[tuple[uuid.UUID, CycleStatus, CycleStatus]] = []
+    now = utcnow()
     for cycle in orphans:
         old_status = cycle.status
+        if old_status == CycleStatus.EXECUTING and _executing_too_recently(cycle, now):
+            logger.info(
+                "Recovery left cycle %s of agent %s alone: EXECUTING for less than %d s, "
+                "so its run may still be submitting (#211)",
+                cycle.id,
+                agent_id,
+                EXECUTING_RECOVERY_MIN_AGE_SECONDS,
+            )
+            continue
         cycle.failure_code = CYCLE_INTERRUPTED
         if old_status == CycleStatus.EXECUTING:
             cycle.status = CycleStatus.RECONCILING
@@ -407,6 +421,14 @@ async def _recover_orphaned_agent_cycles(
             new_status.value,
         )
     return recovered
+
+
+def _executing_too_recently(cycle: AgentCycle, now: datetime) -> bool:
+    """True while an EXECUTING cycle is younger than the recovery minimum (#211)."""
+    changed_at = cycle.status_changed_at
+    if changed_at is None:  # saved before status_changed_at existed: treat as old
+        return False
+    return (now - changed_at).total_seconds() < EXECUTING_RECOVERY_MIN_AGE_SECONDS
 
 
 async def recover_orphaned_cycles(
