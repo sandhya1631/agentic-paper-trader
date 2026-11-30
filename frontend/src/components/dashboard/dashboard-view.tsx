@@ -1,13 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   getAccount,
+  getOrderHistory,
+  getPortfolioHistory,
   getPositions,
   isAccountNotConnected,
   type AlpacaAccount,
   type AlpacaPosition,
+  type OrderHistoryItem,
+  type PortfolioHistory,
+  type PortfolioRange,
 } from "@/lib/broker/broker-api";
 import { listCycles, type AgentCycle } from "@/lib/agent/cycles-api";
 import { getSchedulerStatus, type SchedulerStatus } from "@/lib/agent/scheduler-api";
@@ -20,6 +25,12 @@ import {
   signTone,
   toNumber,
 } from "@/lib/format";
+import { totalUnrealized } from "@/lib/portfolio/holdings";
+import { DEFAULT_RANGE } from "@/lib/portfolio/portfolio-history";
+import { computeTradeStats } from "@/lib/portfolio/trade-stats";
+import { HoldingsCard } from "./holdings-card";
+import { PortfolioChartCard } from "./portfolio-chart";
+import { ClosedPositionsCard, TradeHistoryCard, TradeStatsRow } from "./trade-history";
 import { StatCard } from "@/components/ui/stat-card";
 import { Badge } from "@/components/ui/badge";
 import { ConnectAccountNotice } from "@/components/ui/connect-account-notice";
@@ -38,6 +49,12 @@ interface DashboardState {
   positions: AlpacaPosition[] | null;
   cycles: AgentCycle[] | null;
   scheduler: SchedulerStatus | null;
+  /** Alpaca's equity history for the selected range (#226). */
+  history: PortfolioHistory | null;
+  historyError: string | null;
+  /** Every Alpaca order with its source (#226); the trade stats derive from it. */
+  orders: OrderHistoryItem[] | null;
+  ordersError: string | null;
   /** When the data on screen was last fully refreshed (epoch ms). */
   updatedAt: number | null;
   /** The last refresh failed, so older data is still on screen. */
@@ -52,6 +69,10 @@ const INITIAL: DashboardState = {
   positions: null,
   cycles: null,
   scheduler: null,
+  history: null,
+  historyError: null,
+  orders: null,
+  ordersError: null,
   updatedAt: null,
   stale: false,
 };
@@ -60,6 +81,10 @@ export function DashboardView() {
   const [state, setState] = useState<DashboardState>(INITIAL);
   const [live, setLive] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [range, setRange] = useState<PortfolioRange>(DEFAULT_RANGE);
+  const [switchingRange, setSwitchingRange] = useState(false);
+  // Read by load() at request time, so a poll always asks for the range on screen.
+  const rangeRef = useRef<PortfolioRange>(DEFAULT_RANGE);
   const latestLoad = useRef(0);
   // When the outstanding refresh started (null when none): a poll tick skips while it is
   // younger than the age limit, so a refresh slower than the interval still lands, and
@@ -71,11 +96,14 @@ export function DashboardView() {
     const request = ++latestLoad.current;
     inFlightSince.current = Date.now();
     setRefreshing(true);
-    const [account, positions, cycles, scheduler] = await Promise.allSettled([
+    const requestedRange = rangeRef.current;
+    const [account, positions, cycles, scheduler, history, orders] = await Promise.allSettled([
       getAccount(),
       getPositions(),
       listCycles({ limit: 5 }),
       getSchedulerStatus(),
+      getPortfolioHistory(requestedRange),
+      getOrderHistory(),
     ]);
     // Defensive: if a newer refresh was started meanwhile, its answer wins.
     if (request !== latestLoad.current) return;
@@ -94,7 +122,20 @@ export function DashboardView() {
       const nextPositions = keepLastGood(positions, prev.positions);
       const nextCycles = keepLastGood(cycleItems, prev.cycles);
       const nextScheduler = keepLastGood(scheduler, prev.scheduler);
-      const stale = [nextAccount, nextPositions, nextCycles, nextScheduler].some((p) => p.kept);
+      // A range switched meanwhile wins: an answer for the old range is dropped.
+      const nextHistory =
+        requestedRange === rangeRef.current
+          ? keepLastGood(history, prev.history)
+          : { value: prev.history, kept: false };
+      const nextOrders = keepLastGood(orders, prev.orders);
+      const stale = [
+        nextAccount,
+        nextPositions,
+        nextCycles,
+        nextScheduler,
+        nextHistory,
+        nextOrders,
+      ].some((p) => p.kept);
       return {
         loading: false,
         notConnected: false,
@@ -106,6 +147,16 @@ export function DashboardView() {
         positions: nextPositions.value,
         cycles: nextCycles.value,
         scheduler: nextScheduler.value,
+        history: nextHistory.value,
+        historyError:
+          history.status === "rejected" && nextHistory.value === null
+            ? getErrorMessage(history.reason, "Could not load the portfolio history.")
+            : null,
+        orders: nextOrders.value,
+        ordersError:
+          orders.status === "rejected" && nextOrders.value === null
+            ? getErrorMessage(orders.reason, "Could not load the order history.")
+            : null,
         updatedAt: stale ? prev.updatedAt : now,
         stale,
       };
@@ -115,6 +166,34 @@ export function DashboardView() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** Switch the chart's range: only the history is fetched; the old chart stays, dimmed. */
+  const changeRange = useCallback(async (next: PortfolioRange) => {
+    if (next === rangeRef.current) return;
+    rangeRef.current = next;
+    setRange(next);
+    setSwitchingRange(true);
+    try {
+      const history = await getPortfolioHistory(next);
+      if (rangeRef.current === next) {
+        setState((prev) => ({ ...prev, history, historyError: null }));
+      }
+    } catch (e) {
+      if (rangeRef.current === next) {
+        setState((prev) => ({
+          ...prev,
+          historyError: getErrorMessage(e, "Could not load the portfolio history."),
+        }));
+      }
+    } finally {
+      if (rangeRef.current === next) setSwitchingRange(false);
+    }
+  }, []);
+
+  const tradeStats = useMemo(
+    () => (state.orders ? computeTradeStats(state.orders) : null),
+    [state.orders],
+  );
 
   usePolling(
     () => {
@@ -142,6 +221,12 @@ export function DashboardView() {
   const lastEquity = toNumber(acct?.last_equity);
   const dailyPnl = equity !== null && lastEquity !== null ? equity - lastEquity : null;
   const dailyPct = dailyPnl !== null && lastEquity ? dailyPnl / lastEquity : null;
+  // Total P&L = realized (from Alpaca's filled orders) + unrealized (open positions).
+  const unrealized = state.positions ? totalUnrealized(state.positions) : null;
+  const totalPnl =
+    tradeStats !== null && unrealized !== null
+      ? Math.round((tradeStats.realizedPnl + unrealized) * 100) / 100
+      : null;
 
   return (
     <div className="space-y-6">
@@ -169,20 +254,43 @@ export function DashboardView() {
           {state.accountError}
         </div>
       ) : (
-        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="Portfolio value" value={formatMoney(acct?.portfolio_value)} />
-          <StatCard label="Cash" value={formatMoney(acct?.cash)} />
-          <StatCard label="Buying power" value={formatMoney(acct?.buying_power)} />
-          <StatCard
-            label="Daily P/L"
-            value={formatSignedMoney(dailyPnl)}
-            hint={dailyPct !== null ? formatPercent(dailyPct) : undefined}
-            tone={signTone(dailyPnl)}
+        <>
+          <PortfolioChartCard
+            equity={acct?.portfolio_value ?? acct?.equity}
+            history={state.history}
+            range={range}
+            onRangeChange={(next) => void changeRange(next)}
+            switching={switchingRange}
+            error={state.historyError}
           />
-        </section>
+          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Account summary">
+            <StatCard
+              label="Today's P&L"
+              value={formatSignedMoney(dailyPnl)}
+              hint={dailyPct !== null ? formatPercent(dailyPct) : undefined}
+              tone={signTone(dailyPnl)}
+            />
+            <StatCard
+              label="Total P&L"
+              value={formatSignedMoney(totalPnl)}
+              hint="Realized + unrealized"
+              tone={signTone(totalPnl)}
+            />
+            <StatCard label="Cash" value={formatMoney(acct?.cash)} />
+            <StatCard label="Buying power" value={formatMoney(acct?.buying_power)} />
+          </section>
+        </>
       )}
 
       <AgentStateBar scheduler={state.scheduler} positions={state.positions} />
+
+      <HoldingsCard positions={state.positions} equity={acct?.equity} cash={acct?.cash} />
+
+      <TradeStatsRow stats={tradeStats} />
+
+      <ClosedPositionsCard stats={tradeStats} />
+
+      <TradeHistoryCard orders={state.orders} error={state.ordersError} />
 
       <section className="rounded-xl border border-border bg-surface p-5">
         <div className="flex items-center justify-between">
@@ -224,7 +332,7 @@ function DashboardHeader() {
     <section>
       <h2 className="text-lg font-semibold">Dashboard</h2>
       <p className="text-sm text-muted">
-        Live portfolio exposure and recent agent activity.
+        Your Alpaca paper account: performance, holdings, trades and recent agent activity.
       </p>
     </section>
   );
