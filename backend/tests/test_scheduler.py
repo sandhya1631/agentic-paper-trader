@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from conftest import TestSessionLocal
 from sqlalchemy.exc import IntegrityError
 
 from app import main as main_module
@@ -24,9 +25,48 @@ from app.db.enums import (
     OrderSide,
     UserRole,
 )
-from app.db.models import AgentSchedule, BrokerOrder
+from app.db.models import AgentConfig, AgentSchedule, BrokerOrder, PolicySet, TradingAccount, User
 from app.risk.market_hours import MarketClock
 from app.schemas import SchedulerTickStatus, ScheduleStartRequest
+
+
+async def _seed_reconcile_agent(
+    *, enabled: bool = True, role: UserRole = UserRole.OPERATOR
+) -> uuid.UUID:
+    async with TestSessionLocal() as db:
+        user = User(
+            email=f"reconcile-sweep-{uuid.uuid4().hex[:8]}@example.com",
+            password_hash="x",
+            role=role,
+        )
+        db.add(user)
+        await db.flush()
+        account = TradingAccount(
+            user_id=user.id,
+            provider="ALPACA",
+            encrypted_api_key="enc_key",
+            encrypted_api_secret="enc_secret",
+            is_paper=True,
+            is_connected=True,
+        )
+        db.add(account)
+        await db.flush()
+        policy_set = PolicySet(version=f"P-{uuid.uuid4()}", limits_json={}, is_active=True)
+        db.add(policy_set)
+        await db.flush()
+        agent = AgentConfig(
+            account_id=account.id,
+            policy_set_id=policy_set.id,
+            name="Reconcile Sweep Agent",
+            watchlist=["AAPL"],
+            strategy_version="S-001",
+            enabled=enabled,
+            model_provider="ollama",
+            model_name="llama3.1",
+        )
+        db.add(agent)
+        await db.commit()
+        return agent.id
 
 
 class _SessionContext:
@@ -173,6 +213,9 @@ def scheduled_tick(monkeypatch):
         scheduler, "is_kill_switch_enabled", AsyncMock(return_value=False)
     )
     monkeypatch.setattr(scheduler, "_fetch_market_clock", AsyncMock(return_value=_open_market()))
+    # #215's reconciliation sweep is its own thing, tested on its own below; leave it
+    # a no-op here so it doesn't need a session of its own in every other test's list.
+    monkeypatch.setattr(scheduler, "_reconcile_all_open_orders", AsyncMock())
     run_cycle = AsyncMock()
     # The scheduled tick now evaluates the whole watchlist via run_watchlist_cycles
     # (one cycle per symbol); it is still invoked once per agent with the same args.
@@ -301,6 +344,27 @@ async def test_scheduled_tick_skips_when_market_is_closed(scheduled_tick, monkey
 
 
 @pytest.mark.asyncio
+async def test_scheduled_tick_reconciles_broker_orders_even_when_market_is_closed(
+    scheduled_tick, monkeypatch
+):
+    """#215: fills still get picked up on a market-closed tick, which never reaches
+    the per-agent watchlist sweep that used to be reconciliation's only trigger."""
+    monkeypatch.setattr(
+        scheduler,
+        "_fetch_market_clock",
+        AsyncMock(return_value=MarketClock(is_open=False)),
+    )
+    reconcile = AsyncMock()
+    monkeypatch.setattr(scheduler, "_reconcile_all_open_orders", reconcile)
+
+    result = await scheduler.run_scheduled_cycles()
+
+    assert result.status == "SKIPPED"
+    assert result.reason == "market_closed"
+    reconcile.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_scheduled_tick_skips_when_kill_switch_is_enabled(
     scheduled_tick, monkeypatch, caplog
 ):
@@ -316,6 +380,49 @@ async def test_scheduled_tick_skips_when_kill_switch_is_enabled(
     assert result.reason == "kill_switch_enabled"
     run_cycle.assert_not_awaited()
     assert "kill switch is enabled" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_scheduled_tick_reconciles_broker_orders_even_when_kill_switch_is_enabled(
+    scheduled_tick, monkeypatch
+):
+    """#215: fills still get picked up on a kill-switch tick, which never reaches the
+    per-agent watchlist sweep that used to be reconciliation's only trigger."""
+    monkeypatch.setattr(
+        scheduler, "is_kill_switch_enabled", AsyncMock(return_value=True)
+    )
+    reconcile = AsyncMock()
+    monkeypatch.setattr(scheduler, "_reconcile_all_open_orders", reconcile)
+
+    result = await scheduler.run_scheduled_cycles()
+
+    assert result.status == "SKIPPED"
+    assert result.reason == "kill_switch_enabled"
+    reconcile.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_all_open_orders_only_touches_enabled_operator_owned_agents(
+    db_session, monkeypatch
+):
+    """The sweep's own eligibility query (#215) must match who the scheduled tick
+    would otherwise have run for, or it would reconcile agents that aren't live."""
+    monkeypatch.setattr(scheduler, "AsyncSessionLocal", TestSessionLocal)
+    eligible = await _seed_reconcile_agent()
+    disabled = await _seed_reconcile_agent(enabled=False)
+    viewer_owned = await _seed_reconcile_agent(role=UserRole.VIEWER)
+    reconciled_ids: list[uuid.UUID] = []
+
+    async def _record(_db, agent):
+        reconciled_ids.append(agent.id)
+
+    monkeypatch.setattr(scheduler, "reconcile_open_orders_for_agent", _record)
+
+    await scheduler._reconcile_all_open_orders()
+
+    assert eligible in reconciled_ids
+    assert disabled not in reconciled_ids
+    assert viewer_owned not in reconciled_ids
 
 
 @pytest.mark.asyncio
