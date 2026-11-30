@@ -14,6 +14,9 @@ whatever LLM_PROVIDER is configured needs: a reachable Ollama server, or OPENAI_
 ANTHROPIC_API_KEY):
     python scripts/replay_compare.py --watchlist AAPL NVDA SPY --max-samples 15
 
+Without an editable install (`pip install -e .`), the `app` package import needs:
+    PYTHONPATH=. python scripts/replay_compare.py ...
+
 The output states plainly what this is: replay skips the policy engine and scores
 one-step returns, so it compares decision behavior, not a full backtest.
 """
@@ -23,6 +26,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from dataclasses import replace
+from itertools import zip_longest
 
 from app.agent.context import build_agent_context
 from app.agent.orchestrator import _select_dynamic_strategy
@@ -84,6 +89,40 @@ def build_walk_forward_samples(
             )
         )
     return samples[-max_samples:]
+
+
+def _interleave_samples(per_symbol: list[list[ReplaySample]]) -> list[ReplaySample]:
+    """Round-robin one sample from each symbol in turn (#188 review).
+
+    Concatenating each symbol's samples before the global `--max-samples` cap meant
+    the cap only ever kept the *last* symbol's samples (whichever watchlist entry was
+    built last) - every strategy ended up scored on one symbol only. Interleaving
+    first means the cap trims evenly across symbols instead.
+    """
+    interleaved: list[ReplaySample] = []
+    for group in zip_longest(*per_symbol):
+        interleaved.extend(sample for sample in group if sample is not None)
+    return interleaved
+
+
+def _shared_buy_and_hold_pct(samples: list[ReplaySample]) -> float:
+    """Buy-and-hold return common to every strategy, computed once from the samples
+    themselves (#188 review).
+
+    `evaluate_replay`'s own buy_and_hold_return_pct only accumulates a sample whose
+    decision was valid, so two strategies with different invalid-output rates would
+    otherwise be compared against two different one-step buy-and-hold baselines.
+    """
+    total = 0.0
+    for sample in samples:
+        for symbol, next_price in (sample.next_prices or {}).items():
+            bars = sample.bars_per_symbol.get(symbol) or []
+            if not bars:
+                continue
+            current = bars[-1].close
+            if current:
+                total += float(next_price) / float(current) - 1
+    return round(total * 100, 4)
 
 
 def _merge_metrics(label: str, parts: list[ReplayMetrics]) -> ReplayMetrics:
@@ -153,14 +192,14 @@ async def run_comparison(
         lookback_days=30,
     )
 
-    samples: list[ReplaySample] = []
-    for symbol in watchlist:
-        samples.extend(
-            build_walk_forward_samples(symbol, bars_per_symbol[symbol], max_samples=max_samples)
-        )
+    per_symbol_samples = [
+        build_walk_forward_samples(symbol, bars_per_symbol[symbol], max_samples=max_samples)
+        for symbol in watchlist
+    ]
     # Same fixed sample set for every strategy, for a fair comparison; also the hard cap
-    # on samples per strategy.
-    samples = samples[-max_samples:]
+    # on samples per strategy. Interleaved first (#188 review) so the cap trims evenly
+    # across symbols instead of keeping only the last symbol's samples.
+    samples = _interleave_samples(per_symbol_samples)[:max_samples]
     if not samples:
         raise SystemExit(
             f"Not enough bars to build a sample (need {WINDOW_BARS + 1}+ per symbol)."
@@ -180,13 +219,18 @@ async def run_comparison(
             llm_factory=llm_factory,
         )
     )
-    return results
+    # Overrides each result's own buy_and_hold_return_pct with one benchmark shared by
+    # every strategy (see _shared_buy_and_hold_pct), computed from the same fixed
+    # sample set regardless of any strategy's valid-output rate.
+    shared_buy_and_hold = _shared_buy_and_hold_pct(samples)
+    return [replace(metrics, buy_and_hold_return_pct=shared_buy_and_hold) for metrics in results]
 
 
 def print_comparison(results: list[ReplayMetrics]) -> None:
     print(
         "Replay skips the policy engine and scores one-step returns: this compares "
-        "decision behavior, not a full backtest.\n"
+        "decision behavior, not a full backtest. b&h% is one shared benchmark computed "
+        "from the sample set, the same for every row.\n"
     )
     header = (
         f"{'strategy':10} {'samples':>7} {'valid%':>7} {'BUY':>4} {'SELL':>4} {'HOLD':>4} "
@@ -218,9 +262,14 @@ def main(argv: list[str] | None = None) -> int:
         "--max-samples",
         type=int,
         default=15,
-        help="hard cap on samples per strategy, shared across the whole watchlist",
+        help="hard cap on samples per strategy, shared across the whole watchlist (1-100)",
     )
     args = parser.parse_args(argv)
+    if not 1 <= args.max_samples <= 100:
+        # Matches ReplayRequest.samples' own bound (app/schemas.py): a run already
+        # costs 8 strategies x max_samples paid LLM calls, so this is a real cost
+        # guardrail, not an arbitrary limit (#188 review).
+        parser.error("--max-samples must be between 1 and 100")
 
     settings = get_settings()
     llm_factory = build_llm_factory(settings)

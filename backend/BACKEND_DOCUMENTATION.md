@@ -916,15 +916,27 @@ signals, not a production backtest: the current one-step return model does not
 include fills, spread, slippage, commissions, position sizing, or multi-period
 portfolio state.
 
-The same evaluator is available to authenticated users through
-`POST /agent/replay`. The request body contains `strategy_version` and between
-1 and 100 `samples`. Each sample supplies one or more symbols, historical
-`bars_per_symbol`, optional account/position/order context, and optional
-`next_prices` for the one-step return comparison. Each symbol may contain at
-most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the configured
-LLM provider; it does not persist data, create cycles, access the broker, or
-submit orders. Unknown strategy versions return `422`, while malformed sample
-data is rejected by request validation.
+The same evaluator is available to OPERATOR/ADMIN users through
+`POST /agent/replay` (#188: registration is open and each sample is a paid LLM
+call, so a VIEWER gets `403`). The request body contains `strategy_version`
+and between 1 and 100 `samples`. Each sample supplies one or more symbols,
+historical `bars_per_symbol`, optional account/position/order context, and
+optional `next_prices` for the one-step return comparison. Each symbol may
+contain at most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the
+configured LLM provider; it does not persist data, create cycles, access the
+broker, or submit orders. Unknown strategy versions return `422`, while
+malformed sample data is rejected by request validation.
+
+`scripts/replay_compare.py` (#188) builds those samples from real history
+instead of a caller-supplied fixture: it fetches recent 5-minute IEX bars from
+Alpaca for a candidate watchlist, slides a 50-bar walk-forward window across
+them (one bar held back per sample as the no-look-ahead outcome, capped at
+`--max-samples`), and runs the same fixed sample set through every registered
+strategy plus `DYNAMIC` (picking a strategy per sample via the orchestrator's
+own selection rule) to print one comparison table. It uses the deployment's
+configured `LLM_PROVIDER` (Ollama, OpenAI, or Anthropic) via `create_llm_
+client`, the same client a live cycle would use. It is a manual, local script
+with its own Alpaca and LLM calls — not part of the test suite or CI.
 
 Example:
 

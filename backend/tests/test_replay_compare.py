@@ -77,6 +77,39 @@ def test_model_window_tokens_uses_ollama_num_ctx_only_for_ollama():
     assert replay_compare.model_window_tokens(ollama_settings) == 8192
 
 
+def test_interleaved_samples_keep_every_symbol_under_the_global_cap():
+    """#188 review (Cold-Change): concatenating each symbol's samples before the
+    global cap kept only the last symbol's — every strategy was scored on one symbol
+    only. Interleaving first means the cap trims evenly across symbols instead."""
+    aapl_bars = _bars(80, start=100.0)
+    nvda_bars = _bars(80, start=500.0)
+    per_symbol = [
+        replay_compare.build_walk_forward_samples("AAPL", aapl_bars, window=50, max_samples=6),
+        replay_compare.build_walk_forward_samples("NVDA", nvda_bars, window=50, max_samples=6),
+    ]
+
+    samples = replay_compare._interleave_samples(per_symbol)[:6]
+
+    assert len(samples) == 6
+    symbols_present = {sample.symbols[0] for sample in samples}
+    assert symbols_present == {"AAPL", "NVDA"}
+    # Round-robin, not grouped: the first two samples are one from each symbol.
+    assert {samples[0].symbols[0], samples[1].symbols[0]} == {"AAPL", "NVDA"}
+
+
+def test_shared_buy_and_hold_is_computed_once_from_the_samples():
+    """#188 review: independent of any strategy's valid-output rate, so every row in
+    the table is compared against the same benchmark."""
+    bars = _bars(51)  # 50 context bars (close 100..149) + 1 held-back outcome (150)
+    samples = replay_compare.build_walk_forward_samples("AAPL", bars, window=50, max_samples=1)
+    assert len(samples) == 1
+    current = bars[-2].close  # 149.0, the last context bar
+    held = bars[-1].close  # 150.0, the outcome
+    expected = round((held / current - 1) * 100, 4)
+
+    assert replay_compare._shared_buy_and_hold_pct(samples) == expected
+
+
 def test_llm_factory_builds_the_configured_providers_client_with_no_network_call():
     """#188: `--max-samples`/a comparison run uses whichever LLM_PROVIDER the
     deployment has configured; building the client must not touch the network."""
