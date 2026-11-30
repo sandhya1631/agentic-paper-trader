@@ -24,8 +24,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from app.agent.prompt import get_system_prompt
 from app.core.constants import (
     ALPACA_PROVIDER,
-    CUSTOM_STRATEGY_VERSION,
     APPROVAL_COMMENT_MAX_LENGTH,
+    CUSTOM_STRATEGY_VERSION,
     DEFAULT_PROMPT_REVISION,
     DEFAULT_STRATEGY_VERSION,
     DYNAMIC_STRATEGY_VERSION,
