@@ -21,8 +21,13 @@ CREATE DATABASE agentic_paper_trader;
 
 Supabase can be used without a separate Supabase SDK: set `DATABASE_URL` to
 the Supabase PostgreSQL connection string, using the `postgresql+asyncpg://`
-scheme. The application creates the `account_snapshots` table on startup when
-using a new database.
+scheme.
+
+Apply the database schema (once, and again after pulling any migration):
+
+```bash
+alembic upgrade head
+```
 
 ## Code quality: lint, types & pre-commit
 
@@ -60,8 +65,9 @@ and mypy. CI enforces the same Ruff and mypy checks in `.github/workflows/lint.y
 uvicorn app.main:app --reload --port 8000
 ```
 
-On startup, the API creates missing tables and adds the `prompt_version` and
-`prompt_revision` columns to existing `agent_cycles` tables.
+Run `alembic upgrade head` first (see Setup) — the schema is no longer created
+or patched at app startup; Docker/Compose and Render run it for you via
+`entrypoint.sh`, but outside Docker it's a manual step.
 
 - `GET /health` — liveness check, no DB access.
 - `GET /health/db` — readiness check, runs `SELECT 1` through the async session to confirm connectivity.
