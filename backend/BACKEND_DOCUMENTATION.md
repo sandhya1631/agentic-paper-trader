@@ -1391,6 +1391,27 @@ Mounted under `/api/v1`:
 - `GET /api/v1/broker/snapshot/{symbol}`
 - `POST /api/v1/broker/orders`
 - `GET /api/v1/broker/orders`
+- `GET /api/v1/broker/portfolio/history?range=1D|1W|1M|3M|1Y` (#226)
+- `GET /api/v1/broker/orders/history` (#226)
+
+The two #226 routes feed the Dashboard and only read from Alpaca; they use the
+same credentials as the routes above (`get_alpaca_client`: the user's vault
+keys, or the development fallback) and any login (VIEWER included):
+
+- **Portfolio history** returns Alpaca's `GET /v2/account/portfolio/history`
+  for one range (`PORTFOLIO_HISTORY_RANGES`: 1D = 5-minute points, 1W = hourly,
+  1M/3M/1Y = daily; Alpaca writes one year as `1A`), with P&L not reset per day.
+  Points without an equity value, and the zero-equity days before the account
+  was funded, are dropped. Any other `range` is 422 with no Alpaca call.
+- **Order history** returns every order of the account (`fetch_all_orders`,
+  `status=all`, all pages, newest first), each with a `source`: `AGENT` when a
+  `broker_orders` row of one of **this user's** cycles has its
+  `client_order_id` (then `cycle_id` names the cycle), `MANUAL` when this user's
+  `MANUAL_ORDER_SUBMITTED` audit event names its Alpaca id, else `EXTERNAL`
+  (placed outside this app). Fills, prices and statuses are Alpaca's own, so
+  they don't depend on `broker_orders` being reconciled (#215).
+
+Alpaca errors are 502 with the key and secret redacted.
 
 The direct order endpoint checks the kill switch, but it does not create the
 `BrokerOrder` cycle-linked record used by the agent gateway. Each authorized
@@ -1599,6 +1620,7 @@ async context-manager methods. Function locations are relative to `backend`.
 | `AlpacaClient.submit_order` | `app/broker/alpaca.py` | Sends a paper order and maps the response. |
 | `AlpacaClient.get_orders` | `app/broker/alpaca.py` | Fetches one page of paper orders (optional `after`/`until`/`direction`). Notional orders parse with `qty` null and `notional` set (#177). |
 | `AlpacaClient.get_order_by_client_order_id` | `app/broker/alpaca.py` | Finds one Alpaca order by idempotency key. |
+| `AlpacaClient.get_portfolio_history` | `app/broker/alpaca.py` | Reads the account's equity over one dashboard range (#226). |
 | `fetch_all_orders` | `app/broker/alpaca.py` | Pages through every matching order (500 per request); raises `ValueError` (fail closed) if completeness can't be shown. |
 | `get_order_by_client_id` | `app/broker/gateway.py` | Finds one local `BrokerOrder`. |
 | `submit_approved_order` | `app/broker/gateway.py` | Enforces gateway checks, persists, submits, and maps order state. |
@@ -1610,6 +1632,9 @@ async context-manager methods. Function locations are relative to `backend`.
 | `place_paper_order` | `app/broker/router.py` | Directly submits a paper order after kill-switch check; audits every attempt. |
 | `_audit_manual_order` | `app/broker/router.py` | Writes and commits one `MANUAL_ORDER_*` audit event. |
 | `_without_credentials` | `app/broker/router.py` | Redacts the Alpaca key and secret from a broker error message. |
+| `get_portfolio_history` | `app/broker/router.py` | `GET /broker/portfolio/history`: one range of equity history (#226). |
+| `get_order_history` | `app/broker/router.py` | `GET /broker/orders/history`: every order with its source (#226). |
+| `_agent_order_cycles` / `_manual_order_ids` | `app/broker/router.py` | Resolve an order's source from this user's `broker_orders` rows and manual-order audit events. |
 | `get_orders_list` | `app/broker/router.py` | Returns Alpaca order history. |
 
 ### Market data and indicators
