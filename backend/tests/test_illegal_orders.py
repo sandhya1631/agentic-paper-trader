@@ -329,3 +329,33 @@ async def test_kill_switch_at_gateway_layer_blocks_the_broker_call(monkeypatch):
         await approval.evaluate_and_submit_cycle_trade(db, agent, cycle)
 
     client.submit_order.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        pytest.param({"policy_token": "f" * 64}, id="forged-token"),
+        pytest.param({"final_quantity": 1000}, id="quantity-changed-after-signing"),
+        pytest.param(
+            {"evaluated_at": datetime.now(UTC) - timedelta(minutes=5)}, id="stale-token"
+        ),
+    ],
+)
+async def test_a_tampered_policy_token_blocks_the_broker_call(monkeypatch, tamper):
+    """#123: even if the policies ALLOW, the gateway recomputes the token's HMAC from the
+    order it is about to send; a forged, mismatched or stale token never reaches it."""
+    from app.broker.gateway import PolicyTokenInvalidError
+
+    db, agent, cycle, client = _real_gateway_fixtures(monkeypatch)
+    real_evaluate = approval.evaluate_policies
+
+    def evaluate_then_tamper(ctx):
+        return real_evaluate(ctx).model_copy(update=tamper)
+
+    monkeypatch.setattr(approval, "evaluate_policies", evaluate_then_tamper)
+
+    with pytest.raises(PolicyTokenInvalidError):
+        await approval.evaluate_and_submit_cycle_trade(db, agent, cycle)
+
+    client.submit_order.assert_not_awaited()

@@ -180,6 +180,7 @@ async def evaluate_and_submit_cycle_trade(
         approved_order = ApprovedOrder(
             decision_id=cycle.id,
             policy_token=decision.policy_token,
+            evaluated_at=decision.evaluated_at,
             # Deterministic, not random (Story 3.2.2 / Issue #73): if this
             # function is ever invoked twice for the same cycle - a double
             # -click race on approve, a retried scheduler tick - both calls

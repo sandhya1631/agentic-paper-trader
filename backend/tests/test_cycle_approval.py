@@ -23,6 +23,7 @@ from app.db.enums import (
 )
 from app.risk.daily_limits import trading_day_start
 from app.risk.market_hours import MarketClock
+from app.risk.policies import sign_policy_token
 from app.schemas import ApprovedOrder
 
 
@@ -319,9 +320,11 @@ async def test_gateway_persists_broker_order_execution_state(
             )
         )
     )
+    evaluated_at = datetime.now(UTC)
     approved_order = ApprovedOrder(
         decision_id=uuid4(),
-        policy_token="signed-token",
+        policy_token=sign_policy_token("AAPL", "BUY", 1, evaluated_at),
+        evaluated_at=evaluated_at,
         client_order_id=f"test-{uuid4()}",
         symbol=Symbol.AAPL,
         side=OrderSide.BUY,
