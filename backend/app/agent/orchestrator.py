@@ -52,6 +52,7 @@ from app.agent.prompt import get_prompt_definition
 from app.agent.tool_validation import ToolValidationError, validate_decision_proposal
 from app.agent.watchlist import normalize_watchlist
 from app.broker.gateway import TradingDisabledError
+from app.broker.reconcile import reconcile_open_orders_for_agent
 from app.core.config import get_settings
 from app.core.constants import (
     ACTIVE_CYCLE_STATUSES,
@@ -1055,6 +1056,11 @@ async def _run_watchlist_cycles(
     agent = agent_res.scalar_one_or_none()
     if agent is None:
         raise AgentNotFoundError(f"AgentConfig with id '{agent_id}' not found")
+
+    # Fill reconciliation's chosen trigger (#215): the start of every watchlist sweep,
+    # scheduled or manual, so broker_orders stays in step with Alpaca with no separate
+    # job. Read-only and never raises; a failed refresh must not fail the tick.
+    await reconcile_open_orders_for_agent(db, agent)
 
     # Canonical, de-duplicated symbols (the same helper the per-symbol cycle uses), so
     # the scope guard compares one consistent form and one sweep never evaluates (or

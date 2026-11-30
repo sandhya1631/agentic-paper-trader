@@ -278,7 +278,10 @@ async def test_the_concurrent_insert_retry_writes_exactly_one_row():
         ),
         scalar=AsyncMock(return_value=True),
         add=MagicMock(side_effect=staged.append),
-        commit=AsyncMock(side_effect=[IntegrityError("duplicate schedule", {}, Exception()), None]),
+        # #220: the unique violation now surfaces on the route's own explicit flush,
+        # before set_user_scheduler_switch's SELECT would otherwise autoflush it.
+        flush=AsyncMock(side_effect=[IntegrityError("duplicate schedule", {}, Exception())]),
+        commit=AsyncMock(),
         # A rollback discards everything staged since the last commit.
         rollback=AsyncMock(side_effect=staged.clear),
         refresh=AsyncMock(),

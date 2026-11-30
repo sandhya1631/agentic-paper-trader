@@ -152,6 +152,13 @@ async def _login(client: AsyncClient) -> tuple[dict[str, str], uuid.UUID]:
     return {"Authorization": f"Bearer {login.json()['access_token']}"}, user_id
 
 
+async def _promote(user_id: uuid.UUID) -> None:
+    async with TestSessionLocal() as db:
+        user = await db.get(User, user_id)
+        user.role = UserRole.OPERATOR
+        await db.commit()
+
+
 async def _user() -> uuid.UUID:
     async with TestSessionLocal() as db:
         user = User(
@@ -628,8 +635,10 @@ async def test_replay_uses_the_callers_key_or_fails_without_one(client, monkeypa
     _install(monkeypatch, clients)
     monkeypatch.setattr("app.agent.router.get_llm_client", clients.build_server)
     auth_a, user_a = await _login(client)
-    auth_b, _user_b = await _login(client)
+    auth_b, user_b = await _login(client)
     await _store_key(user_a, "openai", KEY_A)
+    await _promote(user_a)
+    await _promote(user_b)
 
     replay_a = await client.post("/agent/replay", headers=auth_a, json=_replay_body())
     monkeypatch.setattr(get_settings(), "llm_server_key_fallback", False)

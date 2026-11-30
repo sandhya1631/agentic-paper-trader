@@ -22,6 +22,7 @@ from sqlalchemy import select
 from app.agent.orchestrator import CycleOverlapError, run_watchlist_cycles
 from app.agent.tasks import run_agent_schedule_task, run_scheduled_cycles_task
 from app.broker.alpaca import AlpacaClient
+from app.broker.reconcile import reconcile_open_orders_for_agent
 from app.celery_app import celery_app
 from app.core.config import Settings, get_settings
 from app.core.constants import OPERATOR_ROLES
@@ -202,6 +203,29 @@ def clear_runtime_state() -> dict[str, Any]:
     }
 
 
+async def _reconcile_all_open_orders() -> None:
+    """Refresh broker_orders from Alpaca for every enabled, operator-owned agent (#215).
+
+    Called from run_scheduled_cycles before its kill-switch and market-closed checks:
+    reading isn't trading, so neither gate should hold up fills getting picked up, and
+    this is the only way they get picked up at all while the kill switch is on or the
+    market is closed (the watchlist sweep below never runs then). A failed sweep here
+    is logged and never fails the tick.
+    """
+    try:
+        async with AsyncSessionLocal() as db:
+            agents_result = await db.execute(
+                select(AgentConfig)
+                .join(TradingAccount, AgentConfig.account_id == TradingAccount.id)
+                .join(User, TradingAccount.user_id == User.id)
+                .where(AgentConfig.enabled.is_(True), User.role.in_(OPERATOR_ROLES))
+            )
+            for agent in agents_result.scalars().all():
+                await reconcile_open_orders_for_agent(db, agent)
+    except Exception:
+        logger.exception("Scheduled tick: broker order reconciliation sweep failed")
+
+
 async def _fetch_market_clock(settings: Settings) -> MarketClock:
     if not settings.alpaca_api_key or not settings.alpaca_api_secret:
         raise ValueError("Alpaca API credentials are required to check market hours")
@@ -266,6 +290,9 @@ async def run_scheduled_cycles(
     except Exception:
         logger.exception("Scheduled agent tick failed while checking kill switch")
         return finish("FAILED", "kill_switch_check_failed")
+
+    await _reconcile_all_open_orders()
+
     if kill_switch_enabled:
         logger.warning("Scheduled agent tick skipped: kill switch is enabled")
         return finish("SKIPPED", "kill_switch_enabled")
