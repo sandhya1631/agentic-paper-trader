@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelCycle,
   getCycle,
@@ -102,6 +102,12 @@ function readStrategySelection(
   };
 }
 
+/** The cycle id in `?cycle=<id>` (a UUID), or null. */
+export function linkedCycleId(search: string): string | null {
+  const id = new URLSearchParams(search).get("cycle")?.trim() ?? "";
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null;
+}
+
 export function AuditTimeline() {
   const [items, setItems] = useState<AgentCycle[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -109,6 +115,17 @@ export function AuditTimeline() {
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
+  // A cycle linked from elsewhere (the dashboard's trade history, #226): /audit?cycle=<id>.
+  const [linked, setLinked] = useState<AgentCycle | null>(null);
+  const [linkedError, setLinkedError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = linkedCycleId(window.location.search);
+    if (!id) return;
+    getCycle(id)
+      .then(setLinked)
+      .catch((e) => setLinkedError(getErrorMessage(e, "Could not load the linked cycle.")));
+  }, []);
   const [options, setOptions] = useState<{
     actions: string[];
     statuses: string[];
@@ -173,6 +190,19 @@ export function AuditTimeline() {
           outcome.
         </p>
       </section>
+
+      {(linked || linkedError) && (
+        <section className="space-y-2" aria-label="Linked cycle">
+          <h3 className="text-sm font-semibold">Linked cycle</h3>
+          {linkedError ? (
+            <div role="alert" className="text-sm text-negative">
+              {linkedError}
+            </div>
+          ) : linked ? (
+            <CycleRow summary={linked} initiallyOpen onCancelled={setLinked} />
+          ) : null}
+        </section>
+      )}
 
       <AuditFilterBar filters={filters} onChange={setFilters} options={options} />
 
@@ -339,8 +369,11 @@ function AuditFilterBar({
 function CycleRow({
   summary,
   onCancelled,
+  initiallyOpen = false,
 }: {
   summary: AgentCycle;
+  /** Expand (and load the detail) on mount, e.g. for a linked cycle. */
+  initiallyOpen?: boolean;
   /** Called with the cycle's fresh state after a cancel attempt (success or 409). */
   onCancelled: (updated: AgentCycle) => void;
 }) {
@@ -351,6 +384,16 @@ function CycleRow({
   const [loading, setLoading] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (initiallyOpen && !autoOpened.current) {
+      autoOpened.current = true;
+      void toggle();
+    }
+    // Runs once on mount; toggle reads the current state when it runs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function toggle() {
     const willOpen = !open;

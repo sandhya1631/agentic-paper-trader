@@ -10,6 +10,8 @@ from app.broker.schemas import (
     AlpacaPositionRead,
     MarketSnapshotRead,
     OrderCreate,
+    PortfolioHistoryPoint,
+    PortfolioHistoryRead,
 )
 from app.core.constants import (
     ALPACA_DATA_BASE_URL,
@@ -17,6 +19,7 @@ from app.core.constants import (
     ALPACA_ORDERS_MAX_PAGES,
     ALPACA_ORDERS_PAGE_LIMIT,
     ALPACA_PAPER_BASE_URL,
+    PORTFOLIO_HISTORY_RANGES,
 )
 from app.core.paper_guard import ensure_alpaca_paper_url
 from app.market_data.indicators import calculate_indicators
@@ -25,6 +28,11 @@ from app.market_data.indicators import calculate_indicators
 def _optional_decimal(value: Any) -> Decimal | None:
     """Convert a numeric value to Decimal, preserving None for absent values."""
     return Decimal(str(value)) if value is not None else None
+
+
+def _at(values: list[Any], index: int) -> Any:
+    """``values[index]``, or None when the list is shorter."""
+    return values[index] if index < len(values) else None
 
 
 def _parse_order(item: dict[str, Any]) -> AlpacaOrderRead:
@@ -268,6 +276,51 @@ class AlpacaClient:
         resp = await client.get(url, headers=self.headers, params=params, timeout=10.0)
         resp.raise_for_status()
         return [_parse_order(item) for item in resp.json()]
+
+    async def get_portfolio_history(self, range_key: str) -> PortfolioHistoryRead:
+        """Fetch the account's equity over one dashboard range (#226), oldest point first.
+
+        ``range_key`` is a key of PORTFOLIO_HISTORY_RANGES. P&L is not reset each day, so
+        ``profit_loss`` is cumulative over the range. Points without an equity value, and
+        the zero-equity points before the account was first funded, are dropped.
+        """
+        period, timeframe = PORTFOLIO_HISTORY_RANGES[range_key]
+        url = f"{self.base_url}/v2/account/portfolio/history"
+        params = {
+            "period": period,
+            "timeframe": timeframe,
+            "intraday_reporting": "market_hours",
+            "pnl_reset": "no_reset",
+        }
+        client = self._get_client()
+        resp = await client.get(url, headers=self.headers, params=params, timeout=10.0)
+        resp.raise_for_status()
+        data = resp.json()
+
+        timestamps = data.get("timestamp") or []
+        equities = data.get("equity") or []
+        profit_loss = data.get("profit_loss") or []
+        profit_loss_pct = data.get("profit_loss_pct") or []
+        points: list[PortfolioHistoryPoint] = []
+        for index, (stamp, equity) in enumerate(zip(timestamps, equities, strict=False)):
+            if stamp is None or equity is None:
+                continue
+            if not points and Decimal(str(equity)) == 0:
+                continue  # before the account was funded
+            points.append(
+                PortfolioHistoryPoint(
+                    timestamp=datetime.fromtimestamp(int(stamp), tz=timezone.utc),
+                    equity=Decimal(str(equity)),
+                    profit_loss=_optional_decimal(_at(profit_loss, index)),
+                    profit_loss_pct=_optional_decimal(_at(profit_loss_pct, index)),
+                )
+            )
+        return PortfolioHistoryRead(
+            range=range_key,
+            timeframe=data.get("timeframe") or timeframe,
+            base_value=_optional_decimal(data.get("base_value")),
+            points=points,
+        )
 
     async def get_order_by_client_order_id(self, client_order_id: str) -> AlpacaOrderRead | None:
         """Fetch a single order by client_order_id, or None if Alpaca has no record of it."""

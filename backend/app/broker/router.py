@@ -1,7 +1,9 @@
 import logging
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,21 +15,34 @@ from app.accounts.credential_vault import (
 from app.audit import record_audit_event
 from app.auth.dependencies import get_current_user, require_operator
 from app.broker.account_snapshots import save_account_snapshot
-from app.broker.alpaca import AlpacaClient
+from app.broker.alpaca import AlpacaClient, fetch_all_orders
 from app.broker.schemas import (
     AlpacaAccountRead,
     AlpacaOrderRead,
     AlpacaPositionRead,
     MarketSnapshotRead,
     OrderCreate,
+    OrderHistoryItem,
+    PortfolioHistoryRead,
 )
 from app.core.config import get_settings
 from app.core.constants import (
     MANUAL_ORDER_BLOCKED,
     MANUAL_ORDER_FAILED,
     MANUAL_ORDER_SUBMITTED,
+    ORDER_SOURCE_AGENT,
+    ORDER_SOURCE_EXTERNAL,
+    ORDER_SOURCE_MANUAL,
+    PORTFOLIO_HISTORY_RANGES,
 )
-from app.db.models import User
+from app.db.models import (
+    AgentConfig,
+    AgentCycle,
+    AuditEvent,
+    BrokerOrder,
+    TradingAccount,
+    User,
+)
 from app.db.session import get_db
 from app.risk.kill_switch import is_kill_switch_enabled
 
@@ -327,3 +342,109 @@ async def get_orders_list(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Alpaca API error: {exc}",
         )
+
+
+# --- Dashboard reads (#226). Both only GET from Alpaca: nothing here submits, cancels or
+# changes an order. They use the same credentials as the routes above (get_alpaca_client).
+
+
+@router.get(
+    "/portfolio/history",
+    response_model=PortfolioHistoryRead,
+    summary="Get the paper account's equity over time",
+    description=(
+        "Alpaca's portfolio history for one range: 1D (5-minute points), 1W (hourly), "
+        "1M, 3M or 1Y (daily). Read-only."
+    ),
+)
+async def get_portfolio_history(
+    current_user: Annotated[User, Depends(get_current_user)],
+    client: Annotated[AlpacaClient, Depends(get_alpaca_client)],
+    range_key: str = Query(
+        default="1M",
+        alias="range",
+        description="One of 1D, 1W, 1M, 3M, 1Y.",
+    ),
+):
+    if range_key not in PORTFOLIO_HISTORY_RANGES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"range must be one of {', '.join(PORTFOLIO_HISTORY_RANGES)}",
+        )
+    try:
+        return await client.get_portfolio_history(range_key)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Alpaca API error: {_without_credentials(str(exc), client)}",
+        ) from exc
+
+
+@router.get(
+    "/orders/history",
+    response_model=list[OrderHistoryItem],
+    summary="Get every paper order with its source",
+    description=(
+        "Every order of the account, newest first (all pages), each marked AGENT (with "
+        "the cycle that placed it), MANUAL (the manual order ticket) or EXTERNAL "
+        "(placed outside this app). Read-only."
+    ),
+)
+async def get_order_history(
+    current_user: Annotated[User, Depends(get_current_user)],
+    client: Annotated[AlpacaClient, Depends(get_alpaca_client)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    try:
+        orders = await fetch_all_orders(client, status="all")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Alpaca API error: {_without_credentials(str(exc), client)}",
+        ) from exc
+    agent_cycles = await _agent_order_cycles(db, current_user.id)
+    manual_ids = await _manual_order_ids(db, current_user.id)
+    history: list[OrderHistoryItem] = []
+    for order in orders:
+        cycle_id = agent_cycles.get(order.client_order_id)
+        if cycle_id is not None:
+            source = ORDER_SOURCE_AGENT
+        elif order.id in manual_ids:
+            source = ORDER_SOURCE_MANUAL
+        else:
+            source = ORDER_SOURCE_EXTERNAL
+        history.append(
+            OrderHistoryItem(**order.model_dump(), source=source, cycle_id=cycle_id)
+        )
+    return history
+
+
+async def _agent_order_cycles(db: AsyncSession, user_id: UUID) -> dict[str, UUID]:
+    """client_order_id -> cycle id, for the orders the gateway placed for this user's agents.
+
+    Only the gateway writes broker_orders, and the join keeps it to the user's own agents.
+    """
+    rows = await db.execute(
+        select(BrokerOrder.client_order_id, BrokerOrder.decision_id)
+        .join(AgentCycle, BrokerOrder.decision_id == AgentCycle.id)
+        .join(AgentConfig, AgentCycle.agent_id == AgentConfig.id)
+        .join(TradingAccount, AgentConfig.account_id == TradingAccount.id)
+        .where(TradingAccount.user_id == user_id)
+    )
+    return {client_order_id: cycle_id for client_order_id, cycle_id in rows.all()}
+
+
+async def _manual_order_ids(db: AsyncSession, user_id: UUID) -> set[str]:
+    """Alpaca ids of the orders this user placed with the manual order ticket (#162)."""
+    rows = await db.execute(
+        select(AuditEvent.details).where(
+            AuditEvent.event_type == MANUAL_ORDER_SUBMITTED,
+            AuditEvent.actor_id == user_id,
+        )
+    )
+    ids: set[str] = set()
+    for (details,) in rows.all():
+        broker_order_id = (details or {}).get("broker_order_id")
+        if broker_order_id:
+            ids.add(str(broker_order_id))
+    return ids
