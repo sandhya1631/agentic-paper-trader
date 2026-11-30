@@ -1212,11 +1212,10 @@ async def start_agent_schedule(
         schedule.enabled = True
     try:
         # Flush explicitly, before set_user_scheduler_switch's own SELECT (#220): that
-        # SELECT would otherwise autoflush this same pending INSERT itself, and a
-        # concurrent create of the same (user_id, agent_id) row raises the unique
-        # violation on an autoflush far more fragile to recover from than on a direct
-        # flush — the automatic rollback SQLAlchemy's async engine runs while handling
-        # an autoflush failure needs a greenlet context this call stack doesn't have.
+        # SELECT would otherwise autoflush this same pending INSERT itself, raising the
+        # unique violation there instead of here — one level deeper in the call stack,
+        # but still inside this same try/except either way. Flushing here first just
+        # keeps the point of failure next to the row that can conflict.
         await db.flush()
         await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
         _record_schedule_change(
@@ -1226,6 +1225,9 @@ async def start_agent_schedule(
     except IntegrityError:
         # The rollback also drops the audit row staged above; the one below replaces it.
         await db.rollback()
+        # The rollback expired current_user too; reload it inside an awaited call before
+        # set_user_scheduler_switch reads user.id (#220).
+        await db.refresh(current_user)
         existing_result = await db.execute(
             select(AgentSchedule).where(
                 AgentSchedule.user_id == actor_id,
