@@ -65,12 +65,15 @@ async def reconcile_order(
 async def reconcile_open_orders_for_agent(db: AsyncSession, agent: AgentConfig) -> None:
     """Refresh this agent's not-yet-finished orders from Alpaca (#215).
 
-    Called at the start of each watchlist sweep (`_run_watchlist_cycles`), so every
-    scheduled or manual tick keeps `broker_orders` in step with fills that happened
-    since the last tick, with no separate job or endpoint needed. Read-only: it never
-    submits or resubmits an order, runs with the order owner's own Alpaca keys, and
-    keeps working while the kill switch is on. A row with nothing open costs no
-    Alpaca call at all; an unreachable Alpaca leaves every row as it was.
+    Called from `run_scheduled_cycles` before its kill-switch and market-closed
+    checks, for every enabled agent, and again at the start of each watchlist sweep
+    (`_run_watchlist_cycles`) for whichever agents that tick actually runs — no
+    separate job or endpoint needed, just two call sites for the one function.
+    Manual single-symbol runs (`POST /agent/cycles/run`) don't call this. Read-only:
+    it never submits or resubmits an order, runs with the order owner's own Alpaca
+    keys, and keeps working while the kill switch is on or the market is closed. A
+    row with nothing open costs no Alpaca call at all; an unreachable Alpaca leaves
+    every row as it was.
     """
     open_result = await db.execute(
         select(BrokerOrder)

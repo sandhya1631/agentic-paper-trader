@@ -1090,9 +1090,18 @@ refreshed that row afterwards, so `broker_orders` (and the `orders` list in
 Alpaca filled the order.
 
 **Chosen trigger:** `reconcile_open_orders_for_agent()` in
-[reconcile.py](app/broker/reconcile.py) runs at the start of every watchlist
-sweep (`_run_watchlist_cycles`, both scheduled and manual), before any
-per-symbol cycle. No separate job or endpoint is needed.
+[reconcile.py](app/broker/reconcile.py) has two call sites, both in the
+scheduled tick path — no separate job or endpoint is needed:
+
+- `run_scheduled_cycles()` runs it for every enabled, operator-owned agent
+  *before* its kill-switch and market-closed checks, so fills keep getting
+  picked up even while trading is paused or the market is closed.
+- `_run_watchlist_cycles()` runs it again, per agent, at the start of that
+  agent's watchlist sweep, before any per-symbol cycle.
+
+Manual single-symbol runs (`POST /agent/cycles/run`) go through
+`run_agent_cycle()`, which doesn't call either of these, so they don't
+reconcile.
 
 - It queries this agent's `BrokerOrder` rows still in `SUBMITTED`, `ACCEPTED`
   or `PARTIALLY_FILLED` (`UNFINISHED_BROKER_ORDER_STATUSES`, `core/constants.py`).
