@@ -330,6 +330,11 @@ Stored fields:
 - `trigger` (`MANUAL` or `SCHEDULED`)
 - `status`
 - `started_at`, `completed_at`
+- `status_changed_at` (#211): when `status` last changed. Set on insert and by an
+  ORM `set` listener on `AgentCycle.status` (`_stamp_status_change` in
+  [models.py](app/db/models.py)), so every code path that changes the status
+  stamps it. Added to existing databases by `ensure_agent_cycle_status_changed_at`
+  (rows saved before then stay NULL). Orphan recovery reads it (section 9.1).
 - `failure_code`, `failure_message`
 - `snapshot_json`: sanitized market/account/position/order context plus
   execution metadata
@@ -441,6 +446,7 @@ Event-type names live in `app/core/constants.py` (except
 | `event_type` | Written by | `entity_type` / `entity_id` | `details` |
 |---|---|---|---|
 | `AGENT_CONFIG_UPDATED` | `PATCH /agent/config`, once per real change | `agent_config` / the agent id | `{"changes": {field: {"from": ..., "to": ...}}}` |
+| `AGENT_SCHEDULE_UPDATED` | `POST /agent/scheduler/start` when it creates the schedule or changes `interval_minutes` / `enabled`; none for a start that changes nothing (#216) | `agent_schedule` / the schedule id | `{"agent_id": ..., "changes": {field: {"from": ..., "to": ...}}}`; `from` is null for a new schedule |
 | `MANUAL_ORDER_SUBMITTED` | `POST /api/v1/broker/orders` when Alpaca accepts the order (201) | `manual_order` / null | order fields (below), `outcome: "SUBMITTED"`, `broker_order_id`, `broker_status` |
 | `MANUAL_ORDER_BLOCKED` | `POST /api/v1/broker/orders` refused by the kill switch (423) | `manual_order` / null | order fields, `outcome: "BLOCKED"`, `reason` |
 | `MANUAL_ORDER_FAILED` | `POST /api/v1/broker/orders` when the Alpaca call raises (502) | `manual_order` / null | order fields, `outcome: "FAILED"`, `broker_error` (the Alpaca key and secret are redacted if echoed) |
@@ -999,15 +1005,27 @@ signals, not a production backtest: the current one-step return model does not
 include fills, spread, slippage, commissions, position sizing, or multi-period
 portfolio state.
 
-The same evaluator is available to authenticated users through
-`POST /agent/replay`. The request body contains `strategy_version` and between
-1 and 100 `samples`. Each sample supplies one or more symbols, historical
-`bars_per_symbol`, optional account/position/order context, and optional
-`next_prices` for the one-step return comparison. Each symbol may contain at
-most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the configured
-LLM provider; it does not persist data, create cycles, access the broker, or
-submit orders. Unknown strategy versions return `422`, while malformed sample
-data is rejected by request validation.
+The same evaluator is available to OPERATOR/ADMIN users through
+`POST /agent/replay` (#188: registration is open and each sample is a paid LLM
+call, so a VIEWER gets `403`). The request body contains `strategy_version`
+and between 1 and 100 `samples`. Each sample supplies one or more symbols,
+historical `bars_per_symbol`, optional account/position/order context, and
+optional `next_prices` for the one-step return comparison. Each symbol may
+contain at most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the
+configured LLM provider; it does not persist data, create cycles, access the
+broker, or submit orders. Unknown strategy versions return `422`, while
+malformed sample data is rejected by request validation.
+
+`scripts/replay_compare.py` (#188) builds those samples from real history
+instead of a caller-supplied fixture: it fetches recent 5-minute IEX bars from
+Alpaca for a candidate watchlist, slides a 50-bar walk-forward window across
+them (one bar held back per sample as the no-look-ahead outcome, capped at
+`--max-samples`), and runs the same fixed sample set through every registered
+strategy plus `DYNAMIC` (picking a strategy per sample via the orchestrator's
+own selection rule) to print one comparison table. It uses the deployment's
+configured `LLM_PROVIDER` (Ollama, OpenAI, or Anthropic) via `create_llm_
+client`, the same client a live cycle would use. It is a manual, local script
+with its own Alpaca and LLM calls — not part of the test suite or CI.
 
 Example:
 
@@ -1130,8 +1148,10 @@ result contains complete evidence instead of stopping at the first failure.
 
 All policy failures produce `DENY`, no policy token, and no broker call. If all
 policies pass, the result is `ALLOW`, includes the original quantity, and
-contains an HMAC policy token. The gateway currently verifies that a token is
-present; full token re-verification is not yet implemented there.
+contains an HMAC policy token: HMAC-SHA256, keyed by `JWT_SECRET`, over
+`POLICY_VERSION|symbol|action|quantity|evaluated_at` (`sign_policy_token()`). The
+`ApprovedOrder` carries the token and its `evaluated_at`, and the gateway verifies
+both before it does anything else (section 9, #123).
 
 ---
 
@@ -1141,7 +1161,16 @@ The only cycle-to-broker path is `submit_approved_order()` in
 [gateway.py](app/broker/gateway.py).
 
 1. It requires an `ApprovedOrder` object.
-2. It requires a non-empty policy token.
+2. It requires a non-empty policy token, then verifies it (#123):
+   `policy_token_is_valid()` recomputes the HMAC from this order's symbol, side,
+   quantity and `evaluated_at` and compares it in constant time, and refuses a
+   token older than `POLICY_TOKEN_MAX_AGE_SECONDS` (60) or dated more than
+   `POLICY_TOKEN_CLOCK_SKEW_SECONDS` (5) in the future. A forged, mismatched or
+   stale token raises `PolicyTokenInvalidError` (a subclass of
+   `ApprovedOrderRequiredError`) before the kill-switch read, before any
+   `broker_orders` row is written and before any broker call. The callers treat
+   it like any other execution error: the cycle goes `RECONCILING`, and the gate
+   then finds no broker row and fails it `ORDER_SUBMISSION_NOT_STARTED`.
 3. It checks the global kill switch immediately before submission.
 4. It searches by `client_order_id`. For agent-cycle orders, this id is
    deterministically derived from the cycle UUID, so retries of the same cycle
@@ -1164,6 +1193,42 @@ cycle attempt, `reconcile_uncertain_cycle()`:
 
 This protects against duplicate orders after a timeout or process crash.
 
+### 8.1 Fill reconciliation (#215)
+
+`submit_approved_order` only records the order's state as of the submission
+response, which is usually still `new`/`accepted` for a market order — nothing
+refreshed that row afterwards, so `broker_orders` (and the `orders` list in
+`GET /agent/scheduler/status`) could show `SUBMITTED` forever even after
+Alpaca filled the order.
+
+**Chosen trigger:** `reconcile_open_orders_for_agent()` in
+[reconcile.py](app/broker/reconcile.py) has two call sites, both in the
+scheduled tick path — no separate job or endpoint is needed:
+
+- `run_scheduled_cycles()` runs it for every enabled, operator-owned agent
+  *before* its kill-switch and market-closed checks, so fills keep getting
+  picked up even while trading is paused or the market is closed.
+- `_run_watchlist_cycles()` runs it again, per agent, at the start of that
+  agent's watchlist sweep, before any per-symbol cycle.
+
+Manual single-symbol runs (`POST /agent/cycles/run`) go through
+`run_agent_cycle()`, which doesn't call either of these, so they don't
+reconcile.
+
+- It queries this agent's `BrokerOrder` rows still in `SUBMITTED`, `ACCEPTED`
+  or `PARTIALLY_FILLED` (`UNFINISHED_BROKER_ORDER_STATUSES`, `core/constants.py`).
+  If there are none, it returns immediately — no Alpaca call at all.
+- Otherwise it builds one `AlpacaClient` with the order owner's own decrypted
+  Alpaca keys and calls `reconcile_order()` per row, which now also updates
+  `average_fill_price` (previously only `status`/`filled_quantity`).
+- It never resubmits an order, and it runs whether or not the kill switch is
+  on (reading isn't trading).
+- A failed refresh (decryption error, Alpaca unreachable, one bad row) is
+  logged and the row is left unchanged; it never fails the sweep or the tick.
+- The status map (`_ALPACA_STATUS_MAP`) now also covers `pending_new`,
+  `pending_cancel`, `done_for_day` and `replaced`, which previously fell
+  through to the catch-all `RECONCILING`.
+
 ### 9.1 Recovery of orphaned cycles (#185)
 
 A process that dies mid-cycle (a Render redeploy, a free-tier restart, a crash)
@@ -1179,7 +1244,7 @@ closes such cycles out:
 | Old status | New status | `failure_code` | Notes |
 |---|---|---|---|
 | `PENDING`, `COLLECTING`, `REASONING`, `VALIDATING` | `FAILED` | `INTERRUPTED` | Sets `completed_at`. Nothing was submitted from these states. |
-| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
+| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | Only once it has been `EXECUTING` for `EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600; #211). An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
 
 `PENDING_APPROVAL` (lazy expiry), `RECONCILING` (broker reconcile) and terminal
 statuses, `CANCELLED` among them, are never touched. Each recovery is logged at
@@ -1206,13 +1271,17 @@ connection dropping mid-run (the run carries on, logged), and then another proce
 can take the lock and recover the run's cycle. Two guards stop the old run from acting
 beside the new one: every phase check (`_cycle_closed_elsewhere`) aborts the run if
 anyone else changed the cycle's status (cancel or recovery), and a watchlist sweep
-stops when one of its cycles comes back `INTERRUPTED`. Residual risk: once a run has
-lost its lock connection, any gate run by another process before the old run's next
-phase check can recover its cycle. Before `EXECUTING` the old run then stops without
-acting. If it is already in `EXECUTING` (the policy re-check and the broker submit,
-bounded by their HTTP timeouts), the cycle is reconciled while the old run still
-submits; the gateway's `client_order_id` dedup and P-010 (one open order per symbol)
-still apply.
+stops when one of its cycles comes back `INTERRUPTED`. Once a run has lost its lock
+connection, any gate run by another process before the old run's next phase check can
+recover its cycle; before `EXECUTING` the old run then stops without acting. An
+`EXECUTING` cycle has no further phase check (the policy re-check and the broker
+submit, about ten Alpaca requests with 10 s timeouts), so since #211 recovery leaves an
+`EXECUTING` cycle alone until its `status_changed_at` is
+`EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600 s) old; until then it keeps blocking the
+agent (the gate raises `CycleOverlapError`, a manual run gets 409), and the skip is
+logged at WARNING (it explains a 409 "agent busy"). A row with no `status_changed_at` (saved before #211) counts as old.
+Other in-flight statuses are recovered at any age. After a crash mid-`EXECUTING`, the
+agent therefore stays blocked for up to 10 minutes before the gate reconciles it.
 
 Cycle `failure_code` values:
 
@@ -1287,7 +1356,11 @@ tick:
 
 `POST /agent/scheduler/start` (`OPERATOR` or `ADMIN`) stores or updates
 `AgentSchedule`, enables the user scheduler, and registers a job. The first run
-occurs after the interval; it is not immediate.
+occurs after the interval; it is not immediate. A start that creates the schedule
+or changes its interval or `enabled` writes one `AGENT_SCHEDULE_UPDATED` audit
+event in the same commit (#216). Stop only pauses the user's scheduler, so resuming
+with the same interval writes no such event; pause and resume are USER-scope
+`kill_switch_events` rows.
 
 `POST /agent/scheduler/{schedule_id}/stop` disables scheduling for the user and
 removes that user's in-memory jobs. In-flight cycles are not forcibly stopped.
@@ -1470,6 +1543,27 @@ Mounted under `/api/v1`:
 - `GET /api/v1/broker/snapshot/{symbol}`
 - `POST /api/v1/broker/orders`
 - `GET /api/v1/broker/orders`
+- `GET /api/v1/broker/portfolio/history?range=1D|1W|1M|3M|1Y` (#226)
+- `GET /api/v1/broker/orders/history` (#226)
+
+The two #226 routes feed the Dashboard and only read from Alpaca; they use the
+same credentials as the routes above (`get_alpaca_client`: the user's vault
+keys, or the development fallback) and any login (VIEWER included):
+
+- **Portfolio history** returns Alpaca's `GET /v2/account/portfolio/history`
+  for one range (`PORTFOLIO_HISTORY_RANGES`: 1D = 5-minute points, 1W = hourly,
+  1M/3M/1Y = daily; Alpaca writes one year as `1A`), with P&L not reset per day.
+  Points without an equity value, and the zero-equity days before the account
+  was funded, are dropped. Any other `range` is 422 with no Alpaca call.
+- **Order history** returns every order of the account (`fetch_all_orders`,
+  `status=all`, all pages, newest first), each with a `source`: `AGENT` when a
+  `broker_orders` row of one of **this user's** cycles has its
+  `client_order_id` (then `cycle_id` names the cycle), `MANUAL` when this user's
+  `MANUAL_ORDER_SUBMITTED` audit event names its Alpaca id, else `EXTERNAL`
+  (placed outside this app). Fills, prices and statuses are Alpaca's own, so
+  they don't depend on `broker_orders` being reconciled (#215).
+
+Alpaca errors are 502 with the key and secret redacted.
 
 The direct order endpoint checks the kill switch, but it does not create the
 `BrokerOrder` cycle-linked record used by the agent gateway. Each authorized
@@ -1678,9 +1772,10 @@ async context-manager methods. Function locations are relative to `backend`.
 | `AlpacaClient.submit_order` | `app/broker/alpaca.py` | Sends a paper order and maps the response. |
 | `AlpacaClient.get_orders` | `app/broker/alpaca.py` | Fetches one page of paper orders (optional `after`/`until`/`direction`). Notional orders parse with `qty` null and `notional` set (#177). |
 | `AlpacaClient.get_order_by_client_order_id` | `app/broker/alpaca.py` | Finds one Alpaca order by idempotency key. |
+| `AlpacaClient.get_portfolio_history` | `app/broker/alpaca.py` | Reads the account's equity over one dashboard range (#226). |
 | `fetch_all_orders` | `app/broker/alpaca.py` | Pages through every matching order (500 per request); raises `ValueError` (fail closed) if completeness can't be shown. |
 | `get_order_by_client_id` | `app/broker/gateway.py` | Finds one local `BrokerOrder`. |
-| `submit_approved_order` | `app/broker/gateway.py` | Enforces gateway checks, persists, submits, and maps order state. |
+| `submit_approved_order` | `app/broker/gateway.py` | Verifies the policy token (#123), enforces gateway checks, persists, submits, and maps order state. |
 | `reconcile_order` | `app/broker/reconcile.py` | Updates a local order from Alpaca truth. |
 | `get_alpaca_client` | `app/broker/router.py` | Resolves encrypted user credentials or dev-only fallback. |
 | `get_account_summary` | `app/broker/router.py` | Returns Alpaca account data. |
@@ -1689,6 +1784,9 @@ async context-manager methods. Function locations are relative to `backend`.
 | `place_paper_order` | `app/broker/router.py` | Directly submits a paper order after kill-switch check; audits every attempt. |
 | `_audit_manual_order` | `app/broker/router.py` | Writes and commits one `MANUAL_ORDER_*` audit event. |
 | `_without_credentials` | `app/broker/router.py` | Redacts the Alpaca key and secret from a broker error message. |
+| `get_portfolio_history` | `app/broker/router.py` | `GET /broker/portfolio/history`: one range of equity history (#226). |
+| `get_order_history` | `app/broker/router.py` | `GET /broker/orders/history`: every order with its source (#226). |
+| `_agent_order_cycles` / `_manual_order_ids` | `app/broker/router.py` | Resolve an order's source from this user's `broker_orders` rows and manual-order audit events. |
 | `get_orders_list` | `app/broker/router.py` | Returns Alpaca order history. |
 
 ### Market data and indicators
@@ -1749,7 +1847,9 @@ async context-manager methods. Function locations are relative to `backend`.
 | `p010_open_order_conflict` | `app/risk/policies.py` | Prevents conflicting open orders. |
 | `p011_daily_loss` | `app/risk/policies.py` | Enforces the daily loss threshold. |
 | `p012_max_orders_per_day` | `app/risk/policies.py` | Enforces the daily order-count threshold. |
-| `_policy_token` | `app/risk/policies.py` | Creates an HMAC proof for an allowed proposal. |
+| `sign_policy_token` | `app/risk/policies.py` | HMAC-SHA256 over `version\|symbol\|action\|quantity\|evaluated_at`, keyed by `JWT_SECRET`. |
+| `policy_token_is_valid` | `app/risk/policies.py` | Constant-time check that a token is genuine, for exactly this order, and not stale (#123). |
+| `_policy_token` | `app/risk/policies.py` | Creates an HMAC proof for an allowed proposal (via `sign_policy_token`). |
 | `evaluate_policies` | `app/risk/policies.py` | Runs all policies and returns ALLOW or DENY with evidence. |
 
 ---
@@ -1775,9 +1875,12 @@ async context-manager methods. Function locations are relative to `backend`.
    provision a demo account row with placeholder ciphertext. Real execution
    still requires valid connected credentials that can be decrypted.
 8. **Database migrations:** Startup table creation is used instead of Alembic.
-9. **Policy token verification:** The policy engine creates an HMAC token and
-   the gateway checks that one exists, but the gateway does not yet recompute
-   and verify the token's contents.
+9. **Policy token scope:** The gateway verifies the token's HMAC and age
+   (#123). The token covers symbol, side, quantity and evaluation time, not the
+   order type or limit price (agent orders are always `MARKET`/`DAY`). It is
+   keyed by `JWT_SECRET`, so changing that secret also invalidates tokens in
+   flight (they live at most 60 seconds). The manual order ticket
+   (`POST /api/v1/broker/orders`) never had a token and is unchanged.
 10. **Invalid LLM output:** After one repair attempt, invalid output ends the
     cycle as `FAILED` with `LLM_OUTPUT_INVALID`; it is not converted into HOLD.
 11. **Inactive users:** The current JWT dependency confirms that a user exists,

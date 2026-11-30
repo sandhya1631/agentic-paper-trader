@@ -44,6 +44,7 @@ from app.db.enums import (
     UserRole,
 )
 from app.db.models import AgentConfig, AgentCycle, PolicySet, TradingAccount, User
+from app.risk.policies import sign_policy_token
 from app.schemas import ApprovedOrder
 
 pytestmark = pytest.mark.integration
@@ -109,9 +110,12 @@ async def test_far_limit_order_round_trip_through_the_gateway(db_session):
         far_price = (Decimal(str(snapshot.latest_close)) / 2).quantize(
             Decimal("0.01"), rounding=ROUND_DOWN
         )
+        # The gateway verifies the token (#123), so sign one for exactly this order.
+        evaluated_at = datetime.now(UTC)
         approved = ApprovedOrder(
             decision_id=cycle_id,
-            policy_token="integration-test-placeholder",
+            policy_token=sign_policy_token(SYMBOL, OrderSide.BUY.value, 1, evaluated_at),
+            evaluated_at=evaluated_at,
             client_order_id=str(cycle_id),
             symbol=SYMBOL,
             side=OrderSide.BUY,

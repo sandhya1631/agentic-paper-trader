@@ -27,7 +27,7 @@ import {
   type CycleTokenUsage,
 } from "@/lib/agent/cycles-api";
 import { getConstants } from "@/lib/meta/meta-api";
-import { AuditTimeline } from "./audit-timeline";
+import { AuditTimeline, linkedCycleId } from "./audit-timeline";
 
 const mockList = vi.mocked(listCycles);
 const mockGet = vi.mocked(getCycle);
@@ -556,5 +556,30 @@ describe("AuditTimeline", () => {
       }),
     );
     expect(screen.queryByRole("button", { name: /clear filters/i })).toBeNull();
+  });
+});
+
+describe("linked cycle (?cycle=<id>, #226)", () => {
+  const ID = "11111111-2222-3333-4444-555555555555";
+
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("reads only a UUID from the query string", () => {
+    expect(linkedCycleId(`?cycle=${ID}`)).toBe(ID);
+    expect(linkedCycleId("?cycle=not-a-uuid")).toBeNull();
+    expect(linkedCycleId("")).toBeNull();
+  });
+
+  it("shows the linked cycle expanded above the timeline", async () => {
+    window.history.replaceState(null, "", `/audit?cycle=${ID}`);
+    mockList.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0, next_offset: null });
+    mockGet.mockResolvedValue(baseCycle({ id: ID }));
+
+    render(<AuditTimeline />);
+
+    const linked = await screen.findByRole("region", { name: "Linked cycle" });
+    expect(within(linked).getByText("BUY AAPL")).toBeTruthy();
+    await waitFor(() => expect(within(linked).getByRole("button", { expanded: true })).toBeTruthy());
+    expect(mockGet).toHaveBeenCalledWith(ID);
   });
 });
