@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
@@ -219,6 +220,12 @@ class AgentCycle(Base, UUIDPrimaryKey):
     status: Mapped[CycleStatus] = mapped_column(Enum(CycleStatus), default=CycleStatus.PENDING)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When `status` last changed (#211): set on insert and by `_stamp_status_change`
+    # below. Orphan recovery leaves a younger EXECUTING cycle alone. NULL only on rows
+    # saved before the column existed; recovery treats those as old.
+    status_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=utcnow
+    )
     failure_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
     failure_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     snapshot_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -246,6 +253,13 @@ class AgentCycle(Base, UUIDPrimaryKey):
     approval: Mapped[CycleApproval | None] = relationship(
         back_populates="cycle", uselist=False
     )
+
+
+@event.listens_for(AgentCycle.status, "set")
+def _stamp_status_change(target: AgentCycle, value, oldvalue, _initiator) -> None:
+    """Record when a cycle's status changes (#211), whichever code path changes it."""
+    if value != oldvalue:
+        target.status_changed_at = utcnow()
 
 
 class AgentSchedule(Base, UUIDPrimaryKey, Timestamped):

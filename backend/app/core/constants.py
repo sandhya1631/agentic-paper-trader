@@ -69,6 +69,12 @@ INTERRUPTIBLE_CYCLE_STATUSES = (
     CycleStatus.VALIDATING,
 )
 ORPHANABLE_CYCLE_STATUSES = (*INTERRUPTIBLE_CYCLE_STATUSES, CycleStatus.EXECUTING)
+# Recovery takes over an EXECUTING cycle with a free lock only once it has been EXECUTING
+# this long (#211): a run that lost its lock connection may still be in the policy
+# re-check and broker submit, which make about ten Alpaca requests with 10 s timeouts
+# each. Until then the cycle keeps blocking its agent. A cycle with no
+# agent_cycles.status_changed_at (saved before #211) counts as old.
+EXECUTING_RECOVERY_MIN_AGE_SECONDS = 600
 # failure_code of a cycle that recovery closed out because its process died (#185).
 CYCLE_INTERRUPTED = "INTERRUPTED"
 # Length of cycle_approvals.comment: the approve/reject body's limit, and the cap for the

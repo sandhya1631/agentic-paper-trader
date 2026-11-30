@@ -308,6 +308,11 @@ Stored fields:
 - `trigger` (`MANUAL` or `SCHEDULED`)
 - `status`
 - `started_at`, `completed_at`
+- `status_changed_at` (#211): when `status` last changed. Set on insert and by an
+  ORM `set` listener on `AgentCycle.status` (`_stamp_status_change` in
+  [models.py](app/db/models.py)), so every code path that changes the status
+  stamps it. Added to existing databases by `ensure_agent_cycle_status_changed_at`
+  (rows saved before then stay NULL). Orphan recovery reads it (section 9.1).
 - `failure_code`, `failure_message`
 - `snapshot_json`: sanitized market/account/position/order context plus
   execution metadata
@@ -1144,7 +1149,7 @@ closes such cycles out:
 | Old status | New status | `failure_code` | Notes |
 |---|---|---|---|
 | `PENDING`, `COLLECTING`, `REASONING`, `VALIDATING` | `FAILED` | `INTERRUPTED` | Sets `completed_at`. Nothing was submitted from these states. |
-| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
+| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | Only once it has been `EXECUTING` for `EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600; #211). An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
 
 `PENDING_APPROVAL` (lazy expiry), `RECONCILING` (broker reconcile) and terminal
 statuses, `CANCELLED` among them, are never touched. Each recovery is logged at
@@ -1171,13 +1176,17 @@ connection dropping mid-run (the run carries on, logged), and then another proce
 can take the lock and recover the run's cycle. Two guards stop the old run from acting
 beside the new one: every phase check (`_cycle_closed_elsewhere`) aborts the run if
 anyone else changed the cycle's status (cancel or recovery), and a watchlist sweep
-stops when one of its cycles comes back `INTERRUPTED`. Residual risk: once a run has
-lost its lock connection, any gate run by another process before the old run's next
-phase check can recover its cycle. Before `EXECUTING` the old run then stops without
-acting. If it is already in `EXECUTING` (the policy re-check and the broker submit,
-bounded by their HTTP timeouts), the cycle is reconciled while the old run still
-submits; the gateway's `client_order_id` dedup and P-010 (one open order per symbol)
-still apply.
+stops when one of its cycles comes back `INTERRUPTED`. Once a run has lost its lock
+connection, any gate run by another process before the old run's next phase check can
+recover its cycle; before `EXECUTING` the old run then stops without acting. An
+`EXECUTING` cycle has no further phase check (the policy re-check and the broker
+submit, about ten Alpaca requests with 10 s timeouts), so since #211 recovery leaves an
+`EXECUTING` cycle alone until its `status_changed_at` is
+`EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600 s) old; until then it keeps blocking the
+agent (the gate raises `CycleOverlapError`, a manual run gets 409), and the skip is
+logged at WARNING (it explains a 409 "agent busy"). A row with no `status_changed_at` (saved before #211) counts as old.
+Other in-flight statuses are recovered at any age. After a crash mid-`EXECUTING`, the
+agent therefore stays blocked for up to 10 minutes before the gate reconciles it.
 
 Cycle `failure_code` values:
 
