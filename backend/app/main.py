@@ -24,6 +24,7 @@ from app.db.schema import (
     ensure_agent_config_llm_options,
     ensure_agent_cycle_policy_columns,
     ensure_agent_cycle_prompt_columns,
+    ensure_agent_cycle_status_changed_at,
     ensure_cycle_cancelled_status,
     ensure_kill_switch_event_scope_columns,
     ensure_policy_token_scrubbed,
@@ -75,6 +76,7 @@ async def lifespan(app: FastAPI):
         await ensure_agent_cycle_prompt_columns(conn)
         await ensure_cycle_cancelled_status(conn)
         await ensure_agent_cycle_policy_columns(conn)
+        await ensure_agent_cycle_status_changed_at(conn)
         await ensure_user_scheduler_column(conn)
         await ensure_kill_switch_event_scope_columns(conn)
         await ensure_policy_token_scrubbed(conn)

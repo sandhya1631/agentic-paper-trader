@@ -22,7 +22,11 @@ from sqlalchemy.orm import selectinload
 from app.accounts.llm_keys import resolve_user_llm
 from app.agent import orchestrator
 from app.agent import scheduler as scheduler_service
-from app.agent.approval import evaluate_and_submit_cycle_trade, persistable_policy_result
+from app.agent.approval import (
+    evaluate_and_submit_cycle_trade,
+    persistable_policy_result,
+    policy_denied_comment,
+)
 from app.agent.llm_options import (
     effective_llm_keep_alive_minutes,
     effective_llm_timeout_seconds,
@@ -38,6 +42,7 @@ from app.broker.gateway import TradingDisabledError
 from app.core.config import get_settings
 from app.core.constants import (
     ACTIVE_CYCLE_STATUSES,
+    AGENT_SCHEDULE_UPDATED,
     ALPACA_PROVIDER,
     CUSTOM_STRATEGY_VERSION,
     DEFAULT_STRATEGY_VERSION,
@@ -716,7 +721,7 @@ async def trigger_manual_cycle(
 )
 async def run_replay(
     body: ReplayRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_operator),
     db: AsyncSession = Depends(get_db),
 ) -> ReplayMetricsRead:
     """Run offline strategy evaluation on the caller's own AI key, else the server's LLM.
@@ -726,6 +731,9 @@ async def run_replay(
     An unavailable LLM (no key with the server fallback off, building the client or any
     generate call) answers 503 through the app-wide LLMUnavailableError handler in
     main.py (#160, #191).
+
+    OPERATOR/ADMIN only (#188): registration is open and each sample is a paid LLM
+    call, so a VIEWER must not be able to run one.
     """
     llm_client = (
         await resolve_user_llm(db, current_user.id, server_client=get_llm_client)
@@ -1184,11 +1192,10 @@ async def _execute_approved_trade(
     cycle.policy_result_json = persistable_policy_result(policy_decision)
     if broker_order is None:
         approval.status = ApprovalStatus.REJECTED
-        approval.comment = (
-            f"{body.comment}; risk policies denied this proposal"
-            if body.comment
-            else "Risk policies denied this proposal"
-        )
+        # #221: body.comment can be up to the column's own limit, so appending the
+        # note unconditionally can overflow it; policy_denied_comment shortens the
+        # operator's text instead of the note.
+        approval.comment = policy_denied_comment(body.comment)
         cycle.status = CycleStatus.REJECTED
         cycle.failure_code = "POLICY_DENIED"
         snapshot["execution_status"] = "POLICY_DENIED"
@@ -1244,6 +1251,44 @@ async def reject_cycle_trade(
     return cycle
 
 
+def _schedule_state(schedule: AgentSchedule | None) -> dict[str, Any]:
+    """The audited fields of a schedule; all None before it exists (#216)."""
+    if schedule is None:
+        return {"interval_minutes": None, "enabled": None}
+    return {"interval_minutes": schedule.interval_minutes, "enabled": schedule.enabled}
+
+
+def _record_schedule_change(
+    db: AsyncSession,
+    *,
+    schedule: AgentSchedule,
+    before: dict[str, Any],
+    actor_id: uuid.UUID,
+    agent_id: uuid.UUID,
+) -> None:
+    """Stage one AGENT_SCHEDULE_UPDATED row if this start changed the schedule (#216).
+
+    Same shape as AGENT_CONFIG_UPDATED: only the fields that changed, from -> to. The
+    caller commits it with the schedule change, so a rolled-back start leaves no row.
+    """
+    after = _schedule_state(schedule)
+    changes = {
+        field: {"from": before[field], "to": after[field]}
+        for field in after
+        if before[field] != after[field]
+    }
+    if not changes:
+        return
+    record_audit_event(
+        db,
+        event_type=AGENT_SCHEDULE_UPDATED,
+        entity_type="agent_schedule",
+        entity_id=schedule.id,
+        actor_id=actor_id,
+        details={"agent_id": str(agent_id), "changes": changes},
+    )
+
+
 @router.post(
     "/scheduler/start",
     response_model=ScheduleStartRead,
@@ -1285,17 +1330,27 @@ async def start_agent_schedule(
             detail="Enable this agent before scheduling cycles",
         )
 
+    # Plain ids: the audit row needs actor_id/agent_id before any commit, and the
+    # retry path's rollback (#220) expires every object in the session, so re-reading
+    # a live attribute afterward needs an implicit lazy-load AsyncSession can't do
+    # outside an awaited call (the same reason set_user_scheduler_switch reads its
+    # own previous value by query).
+    actor_id, agent_id = current_user.id, agent.id
+
     existing_result = await db.execute(
         select(AgentSchedule).where(
-            AgentSchedule.user_id == current_user.id,
-            AgentSchedule.agent_id == agent.id,
+            AgentSchedule.user_id == actor_id,
+            AgentSchedule.agent_id == agent_id,
         )
     )
     schedule = existing_result.scalar_one_or_none()
+    before = _schedule_state(schedule)
     if schedule is None:
         schedule = AgentSchedule(
-            user_id=current_user.id,
-            agent_id=agent.id,
+            # Set here, not at flush, so the audit row can name the new schedule.
+            id=uuid.uuid4(),
+            user_id=actor_id,
+            agent_id=agent_id,
             interval_minutes=body.interval_minutes,
             enabled=True,
         )
@@ -1303,28 +1358,45 @@ async def start_agent_schedule(
     else:
         schedule.interval_minutes = body.interval_minutes
         schedule.enabled = True
-    await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
     try:
+        # Flush explicitly, before set_user_scheduler_switch's own SELECT (#220): that
+        # SELECT would otherwise autoflush this same pending INSERT itself, raising the
+        # unique violation there instead of here — one level deeper in the call stack,
+        # but still inside this same try/except either way. Flushing here first just
+        # keeps the point of failure next to the row that can conflict.
+        await db.flush()
+        await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
+        _record_schedule_change(
+            db, schedule=schedule, before=before, actor_id=actor_id, agent_id=agent_id
+        )
         await db.commit()
     except IntegrityError:
+        # The rollback also drops the audit row staged above; the one below replaces it.
         await db.rollback()
+        # The rollback expired current_user too; reload it inside an awaited call before
+        # set_user_scheduler_switch reads user.id (#220).
+        await db.refresh(current_user)
         existing_result = await db.execute(
             select(AgentSchedule).where(
-                AgentSchedule.user_id == current_user.id,
-                AgentSchedule.agent_id == agent.id,
+                AgentSchedule.user_id == actor_id,
+                AgentSchedule.agent_id == agent_id,
             )
         )
         schedule = existing_result.scalar_one_or_none()
         if schedule is None:
             raise
+        before = _schedule_state(schedule)
         schedule.interval_minutes = body.interval_minutes
         schedule.enabled = True
         await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
+        _record_schedule_change(
+            db, schedule=schedule, before=before, actor_id=actor_id, agent_id=agent_id
+        )
         await db.commit()
     await db.refresh(schedule)
     schedules_result = await db.execute(
         select(AgentSchedule).where(
-            AgentSchedule.user_id == current_user.id,
+            AgentSchedule.user_id == actor_id,
             AgentSchedule.enabled.is_(True),
         )
     )

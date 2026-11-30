@@ -154,6 +154,11 @@ async def test_inline_tick_runs_when_configured_redis_is_down(monkeypatch):
     sessions = iter(
         [
             SimpleNamespace(),  # kill-switch check
+            SimpleNamespace(  # broker order reconciliation sweep (#215)
+                execute=AsyncMock(
+                    return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+                )
+            ),
             SimpleNamespace(  # enabled agents query
                 execute=AsyncMock(
                     return_value=SimpleNamespace(all=lambda: [(agent_id, UserRole.OPERATOR)])

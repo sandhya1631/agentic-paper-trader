@@ -1,4 +1,7 @@
+from datetime import datetime
 from decimal import Decimal
+from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -76,3 +79,26 @@ class AlpacaOrderRead(APIModel):
     status: str
     submitted_at: str | None = None
     filled_at: str | None = None
+
+
+class PortfolioHistoryPoint(APIModel):
+    timestamp: datetime
+    equity: Decimal
+    profit_loss: Decimal | None = None
+    profit_loss_pct: Decimal | None = None
+
+
+class PortfolioHistoryRead(APIModel):
+    """Alpaca's portfolio history for one dashboard range (#226), oldest point first."""
+
+    range: str
+    timeframe: str
+    base_value: Decimal | None = None
+    points: list[PortfolioHistoryPoint]
+
+
+class OrderHistoryItem(AlpacaOrderRead):
+    """An Alpaca order plus where it came from (#226). ``cycle_id`` is set for AGENT."""
+
+    source: Literal["AGENT", "MANUAL", "EXTERNAL"]
+    cycle_id: UUID | None = None

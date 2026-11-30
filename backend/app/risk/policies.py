@@ -15,11 +15,15 @@ Rules every policy must follow:
 import hashlib
 import hmac
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.core.config import get_settings
-from app.core.constants import POLICY_VERSION
+from app.core.constants import (
+    POLICY_TOKEN_CLOCK_SKEW_SECONDS,
+    POLICY_TOKEN_MAX_AGE_SECONDS,
+    POLICY_VERSION,
+)
 from app.db.enums import DecisionAction, PolicyDecisionType, PolicyOutcome
 from app.risk.allocation import check_maximum_allocation
 from app.schemas import PolicyDecision, PolicyEvaluation, PolicyInput
@@ -175,12 +179,43 @@ POLICIES = [
 ]
 
 
-def _policy_token(ctx: PolicyContext, evaluated_at: datetime) -> str:
-    """Signed proof that THIS proposal passed policies. The broker gateway should verify it."""
-    p = ctx.inp.proposal
-    msg = f"{POLICY_VERSION}|{p.symbol}|{p.action}|{p.quantity}|{evaluated_at.isoformat()}"
+def sign_policy_token(symbol: str, action: str, quantity: int, evaluated_at: datetime) -> str:
+    """HMAC-SHA256, keyed by ``jwt_secret``, over version|symbol|action|quantity|evaluated_at."""
+    msg = f"{POLICY_VERSION}|{symbol}|{action}|{quantity}|{evaluated_at.isoformat()}"
     key = get_settings().jwt_secret.encode()
     return hmac.new(key, msg.encode(), hashlib.sha256).hexdigest()
+
+
+def policy_token_is_valid(
+    token: str,
+    *,
+    symbol: str,
+    action: str,
+    quantity: int,
+    evaluated_at: datetime,
+    now: datetime | None = None,
+) -> bool:
+    """True only for a genuine, current token for exactly this order (#123).
+
+    The broker gateway recomputes the signature from the order it is about to send and
+    compares it in constant time, so a forged token, or a real one for another symbol,
+    side or quantity, is refused. A token older than POLICY_TOKEN_MAX_AGE_SECONDS (or
+    dated in the future beyond the clock-skew allowance) is refused too.
+    """
+    now = now or datetime.now(UTC)
+    age = now - evaluated_at
+    if age > timedelta(seconds=POLICY_TOKEN_MAX_AGE_SECONDS):
+        return False
+    if age < -timedelta(seconds=POLICY_TOKEN_CLOCK_SKEW_SECONDS):
+        return False
+    expected = sign_policy_token(symbol, action, quantity, evaluated_at)
+    return hmac.compare_digest(expected.encode(), token.encode())
+
+
+def _policy_token(ctx: PolicyContext, evaluated_at: datetime) -> str:
+    """Signed proof that THIS proposal passed policies; the broker gateway verifies it."""
+    p = ctx.inp.proposal
+    return sign_policy_token(p.symbol, p.action, p.quantity, evaluated_at)
 
 
 def evaluate_policies(ctx: PolicyContext) -> PolicyDecision:
