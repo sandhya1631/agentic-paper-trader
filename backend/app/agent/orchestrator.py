@@ -383,7 +383,9 @@ async def _recover_orphaned_agent_cycles(
     for cycle in orphans:
         old_status = cycle.status
         if old_status == CycleStatus.EXECUTING and _executing_too_recently(cycle, now):
-            logger.info(
+            # WARNING, not INFO: rare, and the only hint in the API log for why a manual
+            # run gets 409 "agent busy" (INFO is hidden under uvicorn's default log config).
+            logger.warning(
                 "Recovery left cycle %s of agent %s alone: EXECUTING for less than %d s, "
                 "so its run may still be submitting (#211)",
                 cycle.id,

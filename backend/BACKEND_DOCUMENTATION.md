@@ -1184,7 +1184,7 @@ submit, about ten Alpaca requests with 10 s timeouts), so since #211 recovery le
 `EXECUTING` cycle alone until its `status_changed_at` is
 `EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600 s) old; until then it keeps blocking the
 agent (the gate raises `CycleOverlapError`, a manual run gets 409), and the skip is
-logged at INFO. A row with no `status_changed_at` (saved before #211) counts as old.
+logged at WARNING (it explains a 409 "agent busy"). A row with no `status_changed_at` (saved before #211) counts as old.
 Other in-flight statuses are recovered at any age. After a crash mid-`EXECUTING`, the
 agent therefore stays blocked for up to 10 minutes before the gate reconciles it.
 

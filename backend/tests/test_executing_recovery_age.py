@@ -155,7 +155,10 @@ async def test_a_young_executing_cycle_is_left_alone_and_still_blocks(db_session
 
     stored = await _stored(young)
     assert (stored.status, stored.failure_code) == (CycleStatus.EXECUTING, None)
-    assert any("may still be submitting" in r.getMessage() for r in caplog.records)
+    assert any(
+        "may still be submitting" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
 
 
 @pytest.mark.asyncio
