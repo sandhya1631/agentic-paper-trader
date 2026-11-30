@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
+import { ScrollableTable } from "@/components/ui/scrollable-table";
 import { StatCard } from "@/components/ui/stat-card";
 import type { OrderHistoryItem } from "@/lib/broker/broker-api";
 import {
@@ -85,36 +86,38 @@ export function ClosedPositionsCard({ stats }: { stats: TradeStats | null }) {
       ) : closed.length === 0 ? (
         <p className="px-5 py-6 text-sm text-muted">No closed positions yet.</p>
       ) : (
-        <div className="overflow-x-auto p-5 pt-3">
-          <table className="w-full min-w-[640px] text-left text-sm">
-            <thead className="text-xs uppercase tracking-wide text-muted">
-              <tr>
-                <th className="py-2 pr-3 font-medium">Symbol</th>
-                <th className="py-2 pr-3 font-medium">Held</th>
-                <th className="py-2 pr-3 text-right font-medium">Qty</th>
-                <th className="py-2 pr-3 text-right font-medium">Avg cost</th>
-                <th className="py-2 pr-3 text-right font-medium">Avg exit</th>
-                <th className="py-2 text-right font-medium">Realized P&amp;L</th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {rows.map((c) => (
-                <tr key={`${c.symbol}-${c.closedAt}`} className="border-t border-border">
-                  <td className="py-2 pr-3 font-medium">{c.symbol}</td>
-                  <td className="py-2 pr-3 text-muted">
-                    {shortDate(c.openedAt)} – {shortDate(c.closedAt)}
-                  </td>
-                  <td className="py-2 pr-3 text-right">{c.quantity}</td>
-                  <td className="py-2 pr-3 text-right">{formatMoney(c.avgCost)}</td>
-                  <td className="py-2 pr-3 text-right">{formatMoney(c.avgExit)}</td>
-                  <td className={`py-2 text-right ${toneText[signTone(c.realizedPnl)]}`}>
-                    {formatSignedMoney(c.realizedPnl)}{" "}
-                    <span className="text-xs">({formatPercent(c.realizedPnlPct)})</span>
-                  </td>
+        <div className="p-5 pt-3">
+          <ScrollableTable label="Closed positions table">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead className="text-xs uppercase tracking-wide text-muted">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Symbol</th>
+                  <th className="py-2 pr-3 font-medium">Held</th>
+                  <th className="py-2 pr-3 text-right font-medium">Qty</th>
+                  <th className="py-2 pr-3 text-right font-medium">Avg cost</th>
+                  <th className="py-2 pr-3 text-right font-medium">Avg exit</th>
+                  <th className="py-2 text-right font-medium">Realized P&amp;L</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="tabular-nums">
+                {rows.map((c) => (
+                  <tr key={`${c.symbol}-${c.closedAt}`} className="border-t border-border">
+                    <td className="py-2 pr-3 font-medium">{c.symbol}</td>
+                    <td className="py-2 pr-3 text-muted">
+                      {shortDate(c.openedAt)} – {shortDate(c.closedAt)}
+                    </td>
+                    <td className="py-2 pr-3 text-right">{c.quantity}</td>
+                    <td className="py-2 pr-3 text-right">{formatMoney(c.avgCost)}</td>
+                    <td className="py-2 pr-3 text-right">{formatMoney(c.avgExit)}</td>
+                    <td className={`py-2 text-right ${toneText[signTone(c.realizedPnl)]}`}>
+                      {formatSignedMoney(c.realizedPnl)}{" "}
+                      <span className="text-xs">({formatPercent(c.realizedPnlPct)})</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollableTable>
           {closed.length > CLOSED_ROWS && (
             <ShowAllButton showAll={showAll} total={closed.length} onToggle={setShowAll} />
           )}
@@ -155,45 +158,47 @@ export function TradeHistoryCard({
       ) : list.length === 0 ? (
         <p className="px-5 py-6 text-sm text-muted">No orders yet.</p>
       ) : (
-        <div className="overflow-x-auto p-5 pt-3">
-          <table className="w-full min-w-[760px] text-left text-sm">
-            <thead className="text-xs uppercase tracking-wide text-muted">
-              <tr>
-                <th className="py-2 pr-3 font-medium">Time</th>
-                <th className="py-2 pr-3 font-medium">Symbol</th>
-                <th className="py-2 pr-3 font-medium">Side</th>
-                <th className="py-2 pr-3 text-right font-medium">Qty</th>
-                <th className="py-2 pr-3 text-right font-medium">Fill price</th>
-                <th className="py-2 pr-3 text-right font-medium">Value</th>
-                <th className="py-2 pr-3 font-medium">Status</th>
-                <th className="py-2 font-medium">Source</th>
-              </tr>
-            </thead>
-            <tbody className="tabular-nums">
-              {rows.map((o) => (
-                <tr key={o.id} className="border-t border-border">
-                  <td className="py-2 pr-3 text-muted">{formatDateTime(o.filled_at ?? o.submitted_at)}</td>
-                  <td className="py-2 pr-3 font-medium">{o.symbol}</td>
-                  <td className="py-2 pr-3">{o.side.toUpperCase()}</td>
-                  <td className="py-2 pr-3 text-right">{filledQuantity(o)}</td>
-                  <td className="py-2 pr-3 text-right">{formatMoney(o.average_fill_price)}</td>
-                  <td className="py-2 pr-3 text-right">{formatMoney(filledValue(o))}</td>
-                  <td className="py-2 pr-3">
-                    <Badge tone={orderStatusTone(o.status)}>{formatOrderStatus(o.status)}</Badge>
-                  </td>
-                  <td className="py-2">
-                    {o.source === "AGENT" && o.cycle_id ? (
-                      <Link href={`/audit?cycle=${o.cycle_id}`} className="text-brand hover:underline">
-                        Agent cycle
-                      </Link>
-                    ) : (
-                      <span className="text-muted">{formatOrderSource(o.source)}</span>
-                    )}
-                  </td>
+        <div className="p-5 pt-3">
+          <ScrollableTable label="Purchase and sale history table">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="text-xs uppercase tracking-wide text-muted">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Time</th>
+                  <th className="py-2 pr-3 font-medium">Symbol</th>
+                  <th className="py-2 pr-3 font-medium">Side</th>
+                  <th className="py-2 pr-3 text-right font-medium">Qty</th>
+                  <th className="py-2 pr-3 text-right font-medium">Fill price</th>
+                  <th className="py-2 pr-3 text-right font-medium">Value</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 font-medium">Source</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="tabular-nums">
+                {rows.map((o) => (
+                  <tr key={o.id} className="border-t border-border">
+                    <td className="py-2 pr-3 text-muted">{formatDateTime(o.filled_at ?? o.submitted_at)}</td>
+                    <td className="py-2 pr-3 font-medium">{o.symbol}</td>
+                    <td className="py-2 pr-3">{o.side.toUpperCase()}</td>
+                    <td className="py-2 pr-3 text-right">{filledQuantity(o)}</td>
+                    <td className="py-2 pr-3 text-right">{formatMoney(o.average_fill_price)}</td>
+                    <td className="py-2 pr-3 text-right">{formatMoney(filledValue(o))}</td>
+                    <td className="py-2 pr-3">
+                      <Badge tone={orderStatusTone(o.status)}>{formatOrderStatus(o.status)}</Badge>
+                    </td>
+                    <td className="py-2">
+                      {o.source === "AGENT" && o.cycle_id ? (
+                        <Link href={`/audit?cycle=${o.cycle_id}`} className="text-brand hover:underline">
+                          Agent cycle
+                        </Link>
+                      ) : (
+                        <span className="text-muted">{formatOrderSource(o.source)}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </ScrollableTable>
           {list.length > HISTORY_ROWS && (
             <ShowAllButton showAll={showAll} total={list.length} onToggle={setShowAll} />
           )}

@@ -2,6 +2,7 @@
 
 import type { AlpacaPosition } from "@/lib/broker/broker-api";
 import { formatMoney, formatPercent, formatSignedMoney, signTone } from "@/lib/format";
+import { ScrollableTable } from "@/components/ui/scrollable-table";
 import { buildAllocation, buildHoldings } from "@/lib/portfolio/holdings";
 
 const toneText = { positive: "text-positive", negative: "text-negative", neutral: "" };
@@ -46,7 +47,7 @@ export function HoldingsCard({
                 No open positions. The account is all cash.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <ScrollableTable label="Holdings table">
                 <table className="w-full min-w-[640px] text-left text-sm">
                   <thead className="text-xs uppercase tracking-wide text-muted">
                     <tr>
@@ -76,7 +77,7 @@ export function HoldingsCard({
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollableTable>
             )}
           </div>
 
