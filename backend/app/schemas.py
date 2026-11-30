@@ -102,7 +102,7 @@ class StrategyUpdate(APIModel):
     """Request to select a registered strategy for an owned agent."""
 
     strategy_version: str = Field(
-        default=DYNAMIC_STRATEGY_VERSION, min_length=1, max_length=30
+        default=DYNAMIC_STRATEGY_VERSION, min_length=1, max_length=43
     )
     custom_strategy_id: UUID | None = None
 

@@ -204,6 +204,45 @@ async def test_get_agent_config_returns_fields(client: AsyncClient):
     assert explicit.json() == body
 
 
+@pytest.mark.asyncio
+async def test_custom_strategy_can_be_selected_from_advertised_option(client: AsyncClient):
+    email = "cfg-custom-strategy@example.com"
+    token = await _operator(client, email)
+    agent_id = await _seed_agent_for(email)
+    custom_response = await client.post(
+        "/agent/custom-strategies",
+        headers=_auth(token),
+        json={
+            "name": "Custom strategy",
+            "instructions": "Prefer stable momentum with careful risk management.",
+        },
+    )
+    assert custom_response.status_code == 201
+    custom_strategy_id = custom_response.json()["id"]
+
+    strategies_response = await client.get("/agent/strategies", headers=_auth(token))
+    assert strategies_response.status_code == 200
+    custom_option = next(
+        strategy
+        for strategy in strategies_response.json()
+        if strategy["custom_strategy_id"] == custom_strategy_id
+    )
+    assert custom_option["version"] == f"CUSTOM:{custom_strategy_id}"
+
+    selection_response = await client.put(
+        f"/agent/{agent_id}/strategy",
+        headers=_auth(token),
+        json={
+            "strategy_version": custom_option["version"],
+            "custom_strategy_id": custom_option["custom_strategy_id"],
+        },
+    )
+
+    assert selection_response.status_code == 200
+    assert selection_response.json()["strategy_version"] == "CUSTOM"
+    assert selection_response.json()["custom_strategy_id"] == custom_strategy_id
+
+
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [
