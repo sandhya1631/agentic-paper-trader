@@ -921,15 +921,27 @@ signals, not a production backtest: the current one-step return model does not
 include fills, spread, slippage, commissions, position sizing, or multi-period
 portfolio state.
 
-The same evaluator is available to authenticated users through
-`POST /agent/replay`. The request body contains `strategy_version` and between
-1 and 100 `samples`. Each sample supplies one or more symbols, historical
-`bars_per_symbol`, optional account/position/order context, and optional
-`next_prices` for the one-step return comparison. Each symbol may contain at
-most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the configured
-LLM provider; it does not persist data, create cycles, access the broker, or
-submit orders. Unknown strategy versions return `422`, while malformed sample
-data is rejected by request validation.
+The same evaluator is available to OPERATOR/ADMIN users through
+`POST /agent/replay` (#188: registration is open and each sample is a paid LLM
+call, so a VIEWER gets `403`). The request body contains `strategy_version`
+and between 1 and 100 `samples`. Each sample supplies one or more symbols,
+historical `bars_per_symbol`, optional account/position/order context, and
+optional `next_prices` for the one-step return comparison. Each symbol may
+contain at most 1,000 bars. The endpoint returns `ReplayMetrics` and uses the
+configured LLM provider; it does not persist data, create cycles, access the
+broker, or submit orders. Unknown strategy versions return `422`, while
+malformed sample data is rejected by request validation.
+
+`scripts/replay_compare.py` (#188) builds those samples from real history
+instead of a caller-supplied fixture: it fetches recent 5-minute IEX bars from
+Alpaca for a candidate watchlist, slides a 50-bar walk-forward window across
+them (one bar held back per sample as the no-look-ahead outcome, capped at
+`--max-samples`), and runs the same fixed sample set through every registered
+strategy plus `DYNAMIC` (picking a strategy per sample via the orchestrator's
+own selection rule) to print one comparison table. It uses the deployment's
+configured `LLM_PROVIDER` (Ollama, OpenAI, or Anthropic) via `create_llm_
+client`, the same client a live cycle would use. It is a manual, local script
+with its own Alpaca and LLM calls — not part of the test suite or CI.
 
 Example:
 
@@ -1085,6 +1097,42 @@ cycle attempt, `reconcile_uncertain_cycle()`:
 - Marks the cycle completed/rejected/failed once the outcome is known.
 
 This protects against duplicate orders after a timeout or process crash.
+
+### 8.1 Fill reconciliation (#215)
+
+`submit_approved_order` only records the order's state as of the submission
+response, which is usually still `new`/`accepted` for a market order — nothing
+refreshed that row afterwards, so `broker_orders` (and the `orders` list in
+`GET /agent/scheduler/status`) could show `SUBMITTED` forever even after
+Alpaca filled the order.
+
+**Chosen trigger:** `reconcile_open_orders_for_agent()` in
+[reconcile.py](app/broker/reconcile.py) has two call sites, both in the
+scheduled tick path — no separate job or endpoint is needed:
+
+- `run_scheduled_cycles()` runs it for every enabled, operator-owned agent
+  *before* its kill-switch and market-closed checks, so fills keep getting
+  picked up even while trading is paused or the market is closed.
+- `_run_watchlist_cycles()` runs it again, per agent, at the start of that
+  agent's watchlist sweep, before any per-symbol cycle.
+
+Manual single-symbol runs (`POST /agent/cycles/run`) go through
+`run_agent_cycle()`, which doesn't call either of these, so they don't
+reconcile.
+
+- It queries this agent's `BrokerOrder` rows still in `SUBMITTED`, `ACCEPTED`
+  or `PARTIALLY_FILLED` (`UNFINISHED_BROKER_ORDER_STATUSES`, `core/constants.py`).
+  If there are none, it returns immediately — no Alpaca call at all.
+- Otherwise it builds one `AlpacaClient` with the order owner's own decrypted
+  Alpaca keys and calls `reconcile_order()` per row, which now also updates
+  `average_fill_price` (previously only `status`/`filled_quantity`).
+- It never resubmits an order, and it runs whether or not the kill switch is
+  on (reading isn't trading).
+- A failed refresh (decryption error, Alpaca unreachable, one bad row) is
+  logged and the row is left unchanged; it never fails the sweep or the tick.
+- The status map (`_ALPACA_STATUS_MAP`) now also covers `pending_new`,
+  `pending_cancel`, `done_for_day` and `replaced`, which previously fell
+  through to the catch-all `RECONCILING`.
 
 ### 9.1 Recovery of orphaned cycles (#185)
 
