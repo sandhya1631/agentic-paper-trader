@@ -1064,8 +1064,10 @@ result contains complete evidence instead of stopping at the first failure.
 
 All policy failures produce `DENY`, no policy token, and no broker call. If all
 policies pass, the result is `ALLOW`, includes the original quantity, and
-contains an HMAC policy token. The gateway currently verifies that a token is
-present; full token re-verification is not yet implemented there.
+contains an HMAC policy token: HMAC-SHA256, keyed by `JWT_SECRET`, over
+`POLICY_VERSION|symbol|action|quantity|evaluated_at` (`sign_policy_token()`). The
+`ApprovedOrder` carries the token and its `evaluated_at`, and the gateway verifies
+both before it does anything else (section 9, #123).
 
 ---
 
@@ -1075,7 +1077,16 @@ The only cycle-to-broker path is `submit_approved_order()` in
 [gateway.py](app/broker/gateway.py).
 
 1. It requires an `ApprovedOrder` object.
-2. It requires a non-empty policy token.
+2. It requires a non-empty policy token, then verifies it (#123):
+   `policy_token_is_valid()` recomputes the HMAC from this order's symbol, side,
+   quantity and `evaluated_at` and compares it in constant time, and refuses a
+   token older than `POLICY_TOKEN_MAX_AGE_SECONDS` (60) or dated more than
+   `POLICY_TOKEN_CLOCK_SKEW_SECONDS` (5) in the future. A forged, mismatched or
+   stale token raises `PolicyTokenInvalidError` (a subclass of
+   `ApprovedOrderRequiredError`) before the kill-switch read, before any
+   `broker_orders` row is written and before any broker call. The callers treat
+   it like any other execution error: the cycle goes `RECONCILING`, and the gate
+   then finds no broker row and fails it `ORDER_SUBMISSION_NOT_STARTED`.
 3. It checks the global kill switch immediately before submission.
 4. It searches by `client_order_id`. For agent-cycle orders, this id is
    deterministically derived from the cycle UUID, so retries of the same cycle
@@ -1680,7 +1691,7 @@ async context-manager methods. Function locations are relative to `backend`.
 | `AlpacaClient.get_portfolio_history` | `app/broker/alpaca.py` | Reads the account's equity over one dashboard range (#226). |
 | `fetch_all_orders` | `app/broker/alpaca.py` | Pages through every matching order (500 per request); raises `ValueError` (fail closed) if completeness can't be shown. |
 | `get_order_by_client_id` | `app/broker/gateway.py` | Finds one local `BrokerOrder`. |
-| `submit_approved_order` | `app/broker/gateway.py` | Enforces gateway checks, persists, submits, and maps order state. |
+| `submit_approved_order` | `app/broker/gateway.py` | Verifies the policy token (#123), enforces gateway checks, persists, submits, and maps order state. |
 | `reconcile_order` | `app/broker/reconcile.py` | Updates a local order from Alpaca truth. |
 | `get_alpaca_client` | `app/broker/router.py` | Resolves encrypted user credentials or dev-only fallback. |
 | `get_account_summary` | `app/broker/router.py` | Returns Alpaca account data. |
@@ -1752,7 +1763,9 @@ async context-manager methods. Function locations are relative to `backend`.
 | `p010_open_order_conflict` | `app/risk/policies.py` | Prevents conflicting open orders. |
 | `p011_daily_loss` | `app/risk/policies.py` | Enforces the daily loss threshold. |
 | `p012_max_orders_per_day` | `app/risk/policies.py` | Enforces the daily order-count threshold. |
-| `_policy_token` | `app/risk/policies.py` | Creates an HMAC proof for an allowed proposal. |
+| `sign_policy_token` | `app/risk/policies.py` | HMAC-SHA256 over `version\|symbol\|action\|quantity\|evaluated_at`, keyed by `JWT_SECRET`. |
+| `policy_token_is_valid` | `app/risk/policies.py` | Constant-time check that a token is genuine, for exactly this order, and not stale (#123). |
+| `_policy_token` | `app/risk/policies.py` | Creates an HMAC proof for an allowed proposal (via `sign_policy_token`). |
 | `evaluate_policies` | `app/risk/policies.py` | Runs all policies and returns ALLOW or DENY with evidence. |
 
 ---
@@ -1778,9 +1791,12 @@ async context-manager methods. Function locations are relative to `backend`.
    provision a demo account row with placeholder ciphertext. Real execution
    still requires valid connected credentials that can be decrypted.
 8. **Database migrations:** Startup table creation is used instead of Alembic.
-9. **Policy token verification:** The policy engine creates an HMAC token and
-   the gateway checks that one exists, but the gateway does not yet recompute
-   and verify the token's contents.
+9. **Policy token scope:** The gateway verifies the token's HMAC and age
+   (#123). The token covers symbol, side, quantity and evaluation time, not the
+   order type or limit price (agent orders are always `MARKET`/`DAY`). It is
+   keyed by `JWT_SECRET`, so changing that secret also invalidates tokens in
+   flight (they live at most 60 seconds). The manual order ticket
+   (`POST /api/v1/broker/orders`) never had a token and is unchanged.
 10. **Invalid LLM output:** After one repair attempt, invalid output ends the
     cycle as `FAILED` with `LLM_OUTPUT_INVALID`; it is not converted into HOLD.
 11. **Inactive users:** The current JWT dependency confirms that a user exists,

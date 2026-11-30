@@ -4,6 +4,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -298,6 +299,9 @@ class PendingApprovalRead(APIModel):
 class ApprovedOrder(APIModel):
     decision_id: UUID
     policy_token: str
+    # When the policies were evaluated: part of the signed token, so the gateway can
+    # verify the token against this exact order and refuse a stale one (#123).
+    evaluated_at: AwareDatetime
     client_order_id: str = Field(min_length=8, max_length=64)
     symbol: Ticker
     side: OrderSide

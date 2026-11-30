@@ -2,6 +2,7 @@
 and for the fill-reconciliation sweep that reads them back from Alpaca (#215).
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -28,6 +29,7 @@ from app.db.enums import (
     UserRole,
 )
 from app.db.models import AgentConfig, AgentCycle, BrokerOrder, PolicySet, TradingAccount, User
+from app.risk.policies import sign_policy_token
 from app.schemas import ApprovedOrder
 
 
@@ -81,9 +83,11 @@ async def _make_cycle(db_session: AsyncSession) -> AgentCycle:
 
 
 def _approved_order(decision_id, client_order_id="client-order-123") -> ApprovedOrder:
+    evaluated_at = datetime.now(UTC)
     return ApprovedOrder(
         decision_id=decision_id,
-        policy_token="signed-token",
+        policy_token=sign_policy_token("AAPL", "BUY", 10, evaluated_at),
+        evaluated_at=evaluated_at,
         client_order_id=client_order_id,
         symbol=Symbol.AAPL,
         side=OrderSide.BUY,

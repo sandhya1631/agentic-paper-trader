@@ -94,6 +94,12 @@ ALPACA_PROVIDER = "ALPACA"
 
 # --- Risk policies ---
 POLICY_VERSION = "POLICY-1.0"
+# The broker gateway refuses a policy token older than this (#123). The only producer,
+# approval.evaluate_and_submit_cycle_trade, submits right after evaluating, so a genuine
+# token is seconds old; the gateway's client_order_id dedup already makes it single-use
+# per cycle. A token dated more than the skew allowance in the future is refused too.
+POLICY_TOKEN_MAX_AGE_SECONDS = 60
+POLICY_TOKEN_CLOCK_SKEW_SECONDS = 5
 
 # --- Audit events (audit_events.event_type) ---
 # Manual override orders through POST /api/v1/broker/orders (#162): one row per attempt.

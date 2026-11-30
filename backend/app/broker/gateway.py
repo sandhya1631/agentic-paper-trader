@@ -11,10 +11,11 @@ Design notes:
   - A resubmit with a client_order_id already recorded locally is NEVER sent to
     the broker again (#63): the existing row is reconciled against Alpaca's
     truth first, and only actually (re)submitted if Alpaca has no record of it.
-  - Full cryptographic re-verification of policy_token against
-    risk/policies._policy_token is issue #77's scope (it needs evaluated_at/
-    action, which ApprovedOrder doesn't carry yet). Here we only guard against
-    an empty token reaching the broker.
+  - The policy_token is verified before anything else happens (#123): its HMAC is
+    recomputed from this order's symbol, side, quantity and evaluated_at and compared
+    in constant time, and a token older than POLICY_TOKEN_MAX_AGE_SECONDS is refused.
+    A forged, mismatched or stale token raises PolicyTokenInvalidError with no
+    database row written and no broker call made.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from app.broker.schemas import OrderCreate
 from app.db.enums import BrokerOrderStatus
 from app.db.models import BrokerOrder, utcnow
 from app.risk.kill_switch import is_kill_switch_enabled
+from app.risk.policies import policy_token_is_valid
 from app.schemas import ApprovedOrder
 
 
@@ -38,6 +40,10 @@ class ApprovedOrderRequiredError(Exception):
 
 class TradingDisabledError(Exception):
     """Raised when the global kill switch blocks an order submission."""
+
+
+class PolicyTokenInvalidError(ApprovedOrderRequiredError):
+    """Raised when an order's policy_token is forged, for another order, or stale (#123)."""
 
 
 async def get_order_by_client_id(db: AsyncSession, client_order_id: str) -> BrokerOrder | None:
@@ -64,6 +70,16 @@ async def submit_approved_order(
         )
     if not approved.policy_token:
         raise ApprovedOrderRequiredError("ApprovedOrder is missing a policy_token")
+    if not policy_token_is_valid(
+        approved.policy_token,
+        symbol=approved.symbol,
+        action=approved.side.value,
+        quantity=approved.quantity,
+        evaluated_at=approved.evaluated_at,
+    ):
+        raise PolicyTokenInvalidError(
+            "The order's policy_token is not a valid, current signature for this order"
+        )
     if await is_kill_switch_enabled(db):
         raise TradingDisabledError("Order submission blocked by the global kill switch")
 
