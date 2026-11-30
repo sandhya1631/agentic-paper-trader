@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 from alembic.command import upgrade
 from alembic.config import Config
+from conftest import TEST_DATABASE_URL
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.db.models  # noqa: F401  (registers every table on Base.metadata)
 from app.db.base import Base
-from tests.conftest import TEST_DATABASE_URL
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 _ADMIN_URL = make_url(TEST_DATABASE_URL).set(database="postgres")
