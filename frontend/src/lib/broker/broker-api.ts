@@ -55,6 +55,37 @@ export interface AlpacaOrder {
 
 export type OrderStatusFilter = "open" | "closed" | "all";
 
+// --- Dashboard reads (#226): read-only, from Alpaca's own records ---
+
+/** The dashboard's chart ranges; the backend maps each to an Alpaca period/timeframe. */
+export type PortfolioRange = "1D" | "1W" | "1M" | "3M" | "1Y";
+
+export interface PortfolioHistoryPoint {
+  /** ISO 8601, UTC. */
+  timestamp: string;
+  equity: string;
+  profit_loss: string | null;
+  profit_loss_pct: string | null;
+}
+
+export interface PortfolioHistory {
+  range: PortfolioRange;
+  timeframe: string;
+  /** Equity at the start of the range (the previous close for 1D), when Alpaca has it. */
+  base_value: string | null;
+  /** Oldest first; empty for a new account. */
+  points: PortfolioHistoryPoint[];
+}
+
+/** AGENT: placed by one of the user's agent cycles; MANUAL: the manual order ticket. */
+export type OrderSource = "AGENT" | "MANUAL" | "EXTERNAL";
+
+export interface OrderHistoryItem extends AlpacaOrder {
+  source: OrderSource;
+  /** The agent cycle that placed it (AGENT only). */
+  cycle_id: string | null;
+}
+
 // --- Manual order submission (#143) ---
 // NOTE: POST /api/v1/broker/orders is the MANUAL OVERRIDE path. It only checks the
 // global kill switch and BYPASSES the risk guardrails (P-001…P-012) that the agent
@@ -88,6 +119,16 @@ export function getPositions(): Promise<AlpacaPosition[]> {
 
 export function getOrders(status: OrderStatusFilter = "open"): Promise<AlpacaOrder[]> {
   return api.get<AlpacaOrder[]>(`/api/v1/broker/orders?status=${status}`);
+}
+
+/** The account's equity over one range (Alpaca portfolio history). */
+export function getPortfolioHistory(range: PortfolioRange): Promise<PortfolioHistory> {
+  return api.get<PortfolioHistory>(`/api/v1/broker/portfolio/history?range=${range}`);
+}
+
+/** Every order of the account, newest first, each with its source. */
+export function getOrderHistory(): Promise<OrderHistoryItem[]> {
+  return api.get<OrderHistoryItem[]>("/api/v1/broker/orders/history");
 }
 
 /**

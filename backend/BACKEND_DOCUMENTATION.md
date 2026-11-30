@@ -308,6 +308,11 @@ Stored fields:
 - `trigger` (`MANUAL` or `SCHEDULED`)
 - `status`
 - `started_at`, `completed_at`
+- `status_changed_at` (#211): when `status` last changed. Set on insert and by an
+  ORM `set` listener on `AgentCycle.status` (`_stamp_status_change` in
+  [models.py](app/db/models.py)), so every code path that changes the status
+  stamps it. Added to existing databases by `ensure_agent_cycle_status_changed_at`
+  (rows saved before then stay NULL). Orphan recovery reads it (section 9.1).
 - `failure_code`, `failure_message`
 - `snapshot_json`: sanitized market/account/position/order context plus
   execution metadata
@@ -1155,7 +1160,7 @@ closes such cycles out:
 | Old status | New status | `failure_code` | Notes |
 |---|---|---|---|
 | `PENDING`, `COLLECTING`, `REASONING`, `VALIDATING` | `FAILED` | `INTERRUPTED` | Sets `completed_at`. Nothing was submitted from these states. |
-| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
+| `EXECUTING` | `RECONCILING` | `INTERRUPTED` | Only once it has been `EXECUTING` for `EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600; #211). An order may exist (`client_order_id` = cycle id), so it is never resubmitted. Snapshot `execution_status` becomes `RECONCILIATION_REQUIRED`; the gate then reconciles it against Alpaca, which overwrites `failure_code` with the outcome. |
 
 `PENDING_APPROVAL` (lazy expiry), `RECONCILING` (broker reconcile) and terminal
 statuses, `CANCELLED` among them, are never touched. Each recovery is logged at
@@ -1182,13 +1187,17 @@ connection dropping mid-run (the run carries on, logged), and then another proce
 can take the lock and recover the run's cycle. Two guards stop the old run from acting
 beside the new one: every phase check (`_cycle_closed_elsewhere`) aborts the run if
 anyone else changed the cycle's status (cancel or recovery), and a watchlist sweep
-stops when one of its cycles comes back `INTERRUPTED`. Residual risk: once a run has
-lost its lock connection, any gate run by another process before the old run's next
-phase check can recover its cycle. Before `EXECUTING` the old run then stops without
-acting. If it is already in `EXECUTING` (the policy re-check and the broker submit,
-bounded by their HTTP timeouts), the cycle is reconciled while the old run still
-submits; the gateway's `client_order_id` dedup and P-010 (one open order per symbol)
-still apply.
+stops when one of its cycles comes back `INTERRUPTED`. Once a run has lost its lock
+connection, any gate run by another process before the old run's next phase check can
+recover its cycle; before `EXECUTING` the old run then stops without acting. An
+`EXECUTING` cycle has no further phase check (the policy re-check and the broker
+submit, about ten Alpaca requests with 10 s timeouts), so since #211 recovery leaves an
+`EXECUTING` cycle alone until its `status_changed_at` is
+`EXECUTING_RECOVERY_MIN_AGE_SECONDS` (600 s) old; until then it keeps blocking the
+agent (the gate raises `CycleOverlapError`, a manual run gets 409), and the skip is
+logged at WARNING (it explains a 409 "agent busy"). A row with no `status_changed_at` (saved before #211) counts as old.
+Other in-flight statuses are recovered at any age. After a crash mid-`EXECUTING`, the
+agent therefore stays blocked for up to 10 minutes before the gate reconciles it.
 
 Cycle `failure_code` values:
 
@@ -1450,6 +1459,27 @@ Mounted under `/api/v1`:
 - `GET /api/v1/broker/snapshot/{symbol}`
 - `POST /api/v1/broker/orders`
 - `GET /api/v1/broker/orders`
+- `GET /api/v1/broker/portfolio/history?range=1D|1W|1M|3M|1Y` (#226)
+- `GET /api/v1/broker/orders/history` (#226)
+
+The two #226 routes feed the Dashboard and only read from Alpaca; they use the
+same credentials as the routes above (`get_alpaca_client`: the user's vault
+keys, or the development fallback) and any login (VIEWER included):
+
+- **Portfolio history** returns Alpaca's `GET /v2/account/portfolio/history`
+  for one range (`PORTFOLIO_HISTORY_RANGES`: 1D = 5-minute points, 1W = hourly,
+  1M/3M/1Y = daily; Alpaca writes one year as `1A`), with P&L not reset per day.
+  Points without an equity value, and the zero-equity days before the account
+  was funded, are dropped. Any other `range` is 422 with no Alpaca call.
+- **Order history** returns every order of the account (`fetch_all_orders`,
+  `status=all`, all pages, newest first), each with a `source`: `AGENT` when a
+  `broker_orders` row of one of **this user's** cycles has its
+  `client_order_id` (then `cycle_id` names the cycle), `MANUAL` when this user's
+  `MANUAL_ORDER_SUBMITTED` audit event names its Alpaca id, else `EXTERNAL`
+  (placed outside this app). Fills, prices and statuses are Alpaca's own, so
+  they don't depend on `broker_orders` being reconciled (#215).
+
+Alpaca errors are 502 with the key and secret redacted.
 
 The direct order endpoint checks the kill switch, but it does not create the
 `BrokerOrder` cycle-linked record used by the agent gateway. Each authorized
@@ -1658,6 +1688,7 @@ async context-manager methods. Function locations are relative to `backend`.
 | `AlpacaClient.submit_order` | `app/broker/alpaca.py` | Sends a paper order and maps the response. |
 | `AlpacaClient.get_orders` | `app/broker/alpaca.py` | Fetches one page of paper orders (optional `after`/`until`/`direction`). Notional orders parse with `qty` null and `notional` set (#177). |
 | `AlpacaClient.get_order_by_client_order_id` | `app/broker/alpaca.py` | Finds one Alpaca order by idempotency key. |
+| `AlpacaClient.get_portfolio_history` | `app/broker/alpaca.py` | Reads the account's equity over one dashboard range (#226). |
 | `fetch_all_orders` | `app/broker/alpaca.py` | Pages through every matching order (500 per request); raises `ValueError` (fail closed) if completeness can't be shown. |
 | `get_order_by_client_id` | `app/broker/gateway.py` | Finds one local `BrokerOrder`. |
 | `submit_approved_order` | `app/broker/gateway.py` | Verifies the policy token (#123), enforces gateway checks, persists, submits, and maps order state. |
@@ -1669,6 +1700,9 @@ async context-manager methods. Function locations are relative to `backend`.
 | `place_paper_order` | `app/broker/router.py` | Directly submits a paper order after kill-switch check; audits every attempt. |
 | `_audit_manual_order` | `app/broker/router.py` | Writes and commits one `MANUAL_ORDER_*` audit event. |
 | `_without_credentials` | `app/broker/router.py` | Redacts the Alpaca key and secret from a broker error message. |
+| `get_portfolio_history` | `app/broker/router.py` | `GET /broker/portfolio/history`: one range of equity history (#226). |
+| `get_order_history` | `app/broker/router.py` | `GET /broker/orders/history`: every order with its source (#226). |
+| `_agent_order_cycles` / `_manual_order_ids` | `app/broker/router.py` | Resolve an order's source from this user's `broker_orders` rows and manual-order audit events. |
 | `get_orders_list` | `app/broker/router.py` | Returns Alpaca order history. |
 
 ### Market data and indicators

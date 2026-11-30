@@ -1,17 +1,29 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 
 import { ApiError } from "@/lib/api/errors";
 
 vi.mock("@/lib/broker/broker-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/broker/broker-api")>();
-  return { ...actual, getAccount: vi.fn(), getPositions: vi.fn() };
+  return {
+    ...actual,
+    getAccount: vi.fn(),
+    getPositions: vi.fn(),
+    getPortfolioHistory: vi.fn(),
+    getOrderHistory: vi.fn(),
+  };
 });
 vi.mock("@/lib/agent/cycles-api", () => ({ listCycles: vi.fn() }));
 vi.mock("@/lib/agent/scheduler-api", () => ({ getSchedulerStatus: vi.fn() }));
 
-import { getAccount, getPositions } from "@/lib/broker/broker-api";
+import {
+  getAccount,
+  getOrderHistory,
+  getPortfolioHistory,
+  getPositions,
+  type OrderHistoryItem,
+} from "@/lib/broker/broker-api";
 import { listCycles } from "@/lib/agent/cycles-api";
 import { getSchedulerStatus } from "@/lib/agent/scheduler-api";
 import { DashboardView } from "./dashboard-view";
@@ -20,6 +32,33 @@ const mockAccount = vi.mocked(getAccount);
 const mockPositions = vi.mocked(getPositions);
 const mockCycles = vi.mocked(listCycles);
 const mockScheduler = vi.mocked(getSchedulerStatus);
+const mockHistory = vi.mocked(getPortfolioHistory);
+const mockOrders = vi.mocked(getOrderHistory);
+
+function emptyHistory(range: "1D" | "1W" | "1M" | "3M" | "1Y" = "1M") {
+  return { range, timeframe: "1D", base_value: null, points: [] };
+}
+
+function filledOrder(overrides: Partial<OrderHistoryItem> = {}): OrderHistoryItem {
+  return {
+    id: "o1",
+    client_order_id: "c1",
+    symbol: "AAPL",
+    qty: "10",
+    notional: null,
+    filled_qty: "10",
+    average_fill_price: "100",
+    side: "buy",
+    type: "market",
+    time_in_force: "day",
+    status: "filled",
+    submitted_at: "2026-11-20T15:00:00Z",
+    filled_at: "2026-11-20T15:00:01Z",
+    source: "EXTERNAL",
+    cycle_id: null,
+    ...overrides,
+  };
+}
 
 function account(overrides: Record<string, unknown> = {}) {
   return {
@@ -47,6 +86,10 @@ beforeEach(() => {
   mockPositions.mockReset();
   mockCycles.mockReset();
   mockScheduler.mockReset();
+  mockHistory.mockReset();
+  mockOrders.mockReset();
+  mockHistory.mockImplementation(async (range) => emptyHistory(range));
+  mockOrders.mockResolvedValue([]);
   mockPositions.mockResolvedValue([]);
   mockCycles.mockResolvedValue({ items: [], total: 0, limit: 5, offset: 0, next_offset: null });
   mockScheduler.mockResolvedValue({
@@ -68,7 +111,7 @@ describe("DashboardView", () => {
 
     render(<DashboardView />);
 
-    expect(await screen.findByText("$100,000.00")).toBeTruthy(); // portfolio value
+    expect(await screen.findByText("$100,000.00")).toBeTruthy(); // portfolio value (hero)
     expect(screen.getByText("$25,000.00")).toBeTruthy(); // cash
     expect(screen.getByText("$50,000.00")).toBeTruthy(); // buying power
     expect(screen.getByText("+$1,000.00")).toBeTruthy(); // daily P/L = equity - last_equity
@@ -140,6 +183,124 @@ describe("DashboardView", () => {
 
     expect(await screen.findByText(/HOLD AAPL/)).toBeTruthy();
     expect(screen.getByText("Scheduled")).toBeTruthy();
+  });
+});
+
+describe("DashboardView broker sections (#226)", () => {
+  it("shows the empty states of a new account", async () => {
+    mockAccount.mockResolvedValue(account({ cash: "100000" }));
+
+    render(<DashboardView />);
+
+    expect(await screen.findByText("No portfolio history for this range yet.")).toBeTruthy();
+    expect(screen.getByText("No open positions. The account is all cash.")).toBeTruthy();
+    expect(screen.getByText("No closed positions yet.")).toBeTruthy();
+    expect(screen.getByText("No orders yet.")).toBeTruthy();
+    const allocation = screen.getByRole("list", { name: "Allocation of equity" });
+    expect(within(allocation).getByText("Cash")).toBeTruthy(); // all cash
+    expect(within(allocation).getByText("100.0%")).toBeTruthy();
+  });
+
+  it("summarizes the selected range and switches ranges", async () => {
+    mockAccount.mockResolvedValue(account());
+    mockHistory.mockImplementation(async (range) => ({
+      range,
+      timeframe: "1D",
+      base_value: "99000",
+      points: [
+        { timestamp: "2026-11-02T21:00:00Z", equity: "99500", profit_loss: null, profit_loss_pct: null },
+        { timestamp: "2026-11-03T21:00:00Z", equity: "101000", profit_loss: null, profit_loss_pct: null },
+        { timestamp: "2026-11-04T21:00:00Z", equity: "100000", profit_loss: null, profit_loss_pct: null },
+      ],
+    }));
+
+    render(<DashboardView />);
+
+    // Change over the month: 100000 - 99000 (base value).
+    expect(await screen.findByText(/past month/)).toBeTruthy();
+    expect(screen.getByText(/High \$101,000\.00 · Low \$99,500\.00/)).toBeTruthy();
+    expect(mockHistory).toHaveBeenCalledWith("1M");
+
+    await act(async () => {
+      screen.getByRole("button", { name: "1W" }).click();
+    });
+
+    expect(mockHistory).toHaveBeenLastCalledWith("1W");
+    expect(await screen.findByText(/past week/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "1W" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("lists the trade history with sources and derives the trade statistics", async () => {
+    mockAccount.mockResolvedValue(account());
+    mockOrders.mockResolvedValue([
+      filledOrder({
+        id: "o2",
+        side: "sell",
+        average_fill_price: "110",
+        filled_at: "2026-11-21T15:00:01Z",
+        source: "AGENT",
+        cycle_id: "11111111-2222-3333-4444-555555555555",
+      }),
+      filledOrder({ id: "o1", source: "MANUAL" }),
+      filledOrder({
+        id: "o0",
+        status: "canceled",
+        filled_qty: "0",
+        average_fill_price: null,
+        source: "EXTERNAL",
+      }),
+    ]);
+
+    render(<DashboardView />);
+
+    const link = await screen.findByRole("link", { name: "Agent cycle" });
+    expect(link.getAttribute("href")).toBe("/audit?cycle=11111111-2222-3333-4444-555555555555");
+    expect(screen.getByText("Manual ticket")).toBeTruthy();
+    expect(screen.getByText("External")).toBeTruthy();
+    expect(screen.getByText("Canceled")).toBeTruthy();
+    // One round trip: bought 10 @ 100, sold 10 @ 110 -> +$100 realized, a 100% win rate.
+    expect(screen.getAllByText("+$100.00").length).toBeGreaterThan(0);
+    expect(screen.getByText("100%")).toBeTruthy();
+    expect(screen.getByText("1 of 1 closed position")).toBeTruthy();
+    expect(screen.getByText("+$100.00 AAPL")).toBeTruthy(); // best trade
+  });
+
+  it("shows holdings with their P&L and share of equity", async () => {
+    mockAccount.mockResolvedValue(account());
+    mockPositions.mockResolvedValue([
+      {
+        symbol: "NVDA",
+        qty: "10",
+        side: "long",
+        market_value: "20000",
+        cost_basis: "19000",
+        unrealized_pl: "1000",
+        unrealized_plpc: "0.0526",
+        current_price: "2000",
+        avg_entry_price: "1900",
+      },
+    ]);
+
+    render(<DashboardView />);
+
+    const allocation = await screen.findByRole("list", { name: "Allocation of equity" });
+    expect(within(allocation).getByText("NVDA")).toBeTruthy();
+    expect(within(allocation).getByText("20.0%")).toBeTruthy(); // 20000 / 100000
+    const row = screen.getByRole("row", { name: /NVDA/ });
+    expect(within(row).getByText(/\+\$1,000\.00/)).toBeTruthy(); // unrealized P&L
+    expect(within(row).getByText("$1,900.00")).toBeTruthy(); // average cost
+    expect(within(row).getByText("(+5.26%)")).toBeTruthy();
+  });
+
+  it("keeps the account on screen when only the order history fails", async () => {
+    mockAccount.mockResolvedValue(account());
+    mockOrders.mockRejectedValue(new ApiError(502, "Bad Gateway", { detail: "Alpaca API error" }, "http://x"));
+
+    render(<DashboardView />);
+
+    expect(await screen.findByText("$100,000.00")).toBeTruthy();
+    expect(screen.getByText(/Alpaca API error/)).toBeTruthy();
+    expect(screen.getAllByText("Order history is unavailable right now.").length).toBe(1);
   });
 });
 

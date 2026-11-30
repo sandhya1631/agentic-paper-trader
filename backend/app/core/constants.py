@@ -69,6 +69,12 @@ INTERRUPTIBLE_CYCLE_STATUSES = (
     CycleStatus.VALIDATING,
 )
 ORPHANABLE_CYCLE_STATUSES = (*INTERRUPTIBLE_CYCLE_STATUSES, CycleStatus.EXECUTING)
+# Recovery takes over an EXECUTING cycle with a free lock only once it has been EXECUTING
+# this long (#211): a run that lost its lock connection may still be in the policy
+# re-check and broker submit, which make about ten Alpaca requests with 10 s timeouts
+# each. Until then the cycle keeps blocking its agent. A cycle with no
+# agent_cycles.status_changed_at (saved before #211) counts as old.
+EXECUTING_RECOVERY_MIN_AGE_SECONDS = 600
 # failure_code of a cycle that recovery closed out because its process died (#185).
 CYCLE_INTERRUPTED = "INTERRUPTED"
 # Length of cycle_approvals.comment: the approve/reject body's limit, and the cap for the
@@ -134,6 +140,23 @@ BCRYPT_MAX_PASSWORD_BYTES = 72
 OPERATOR_ROLES = (UserRole.OPERATOR, UserRole.ADMIN)
 # How long a /auth/forgot-password token stays valid (Issue #166).
 PASSWORD_RESET_TOKEN_EXPIRY_MINUTES = 30
+
+# --- Dashboard (#226) ---
+# Dashboard ranges (#226) -> Alpaca portfolio-history (period, timeframe). Alpaca writes
+# one year as "1A"; ranges longer than a month must use daily points.
+PORTFOLIO_HISTORY_RANGES: dict[str, tuple[str, str]] = {
+    "1D": ("1D", "5Min"),
+    "1W": ("1W", "1H"),
+    "1M": ("1M", "1D"),
+    "3M": ("3M", "1D"),
+    "1Y": ("1A", "1D"),
+}
+# Where an order in the dashboard's history came from (#226): the agent (a broker_orders
+# row of one of the user's cycles), the manual ticket (a MANUAL_ORDER_SUBMITTED audit
+# event), or neither (placed outside this app, e.g. on Alpaca's own site).
+ORDER_SOURCE_AGENT = "AGENT"
+ORDER_SOURCE_MANUAL = "MANUAL"
+ORDER_SOURCE_EXTERNAL = "EXTERNAL"
 
 # --- Display ---
 # Alpaca paper accounts are USD-only; exposed via /meta/constants (Issue #139)
