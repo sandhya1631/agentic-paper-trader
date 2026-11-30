@@ -1188,12 +1188,17 @@ async def start_agent_schedule(
             detail="Enable this agent before scheduling cycles",
         )
 
-    # Plain ids for the audit row: a rollback below expires the ORM objects.
+    # Plain ids: the audit row needs actor_id/agent_id before any commit, and the
+    # retry path's rollback (#220) expires every object in the session, so re-reading
+    # a live attribute afterward needs an implicit lazy-load AsyncSession can't do
+    # outside an awaited call (the same reason set_user_scheduler_switch reads its
+    # own previous value by query).
     actor_id, agent_id = current_user.id, agent.id
+
     existing_result = await db.execute(
         select(AgentSchedule).where(
-            AgentSchedule.user_id == current_user.id,
-            AgentSchedule.agent_id == agent.id,
+            AgentSchedule.user_id == actor_id,
+            AgentSchedule.agent_id == agent_id,
         )
     )
     schedule = existing_result.scalar_one_or_none()
@@ -1202,8 +1207,8 @@ async def start_agent_schedule(
         schedule = AgentSchedule(
             # Set here, not at flush, so the audit row can name the new schedule.
             id=uuid.uuid4(),
-            user_id=current_user.id,
-            agent_id=agent.id,
+            user_id=actor_id,
+            agent_id=agent_id,
             interval_minutes=body.interval_minutes,
             enabled=True,
         )
@@ -1211,15 +1216,24 @@ async def start_agent_schedule(
     else:
         schedule.interval_minutes = body.interval_minutes
         schedule.enabled = True
-    await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
-    _record_schedule_change(
-        db, schedule=schedule, before=before, actor_id=actor_id, agent_id=agent_id
-    )
     try:
+        # Flush explicitly, before set_user_scheduler_switch's own SELECT (#220): that
+        # SELECT would otherwise autoflush this same pending INSERT itself, raising the
+        # unique violation there instead of here — one level deeper in the call stack,
+        # but still inside this same try/except either way. Flushing here first just
+        # keeps the point of failure next to the row that can conflict.
+        await db.flush()
+        await set_user_scheduler_switch(db, user=current_user, scheduler_enabled=True)
+        _record_schedule_change(
+            db, schedule=schedule, before=before, actor_id=actor_id, agent_id=agent_id
+        )
         await db.commit()
     except IntegrityError:
         # The rollback also drops the audit row staged above; the one below replaces it.
         await db.rollback()
+        # The rollback expired current_user too; reload it inside an awaited call before
+        # set_user_scheduler_switch reads user.id (#220).
+        await db.refresh(current_user)
         existing_result = await db.execute(
             select(AgentSchedule).where(
                 AgentSchedule.user_id == actor_id,
@@ -1240,7 +1254,7 @@ async def start_agent_schedule(
     await db.refresh(schedule)
     schedules_result = await db.execute(
         select(AgentSchedule).where(
-            AgentSchedule.user_id == current_user.id,
+            AgentSchedule.user_id == actor_id,
             AgentSchedule.enabled.is_(True),
         )
     )
