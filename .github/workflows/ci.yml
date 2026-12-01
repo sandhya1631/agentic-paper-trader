@@ -47,6 +47,7 @@ jobs:
         run: |
           cd backend
           alembic upgrade head
+          alembic check
 
       - name: Run Backend PyTest Suite
         env:
