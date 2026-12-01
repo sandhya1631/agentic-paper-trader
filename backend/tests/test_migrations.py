@@ -148,8 +148,9 @@ async def test_upgrade_on_create_all_db():
 @pytest.mark.asyncio
 async def test_upgrade_on_older_db_creates_missing_tables():
     """A database built by create_all before a table (e.g. llm_credentials,
-    added by #213) existed must come out complete after `alembic upgrade head`,
-    not just stamped at head while still missing it."""
+    added by #213, or kill_switch_events, added by #72) existed, or before the
+    retired ensure_* columns existed, must come out complete after
+    `alembic upgrade head` — not just stamped at head while still missing them."""
     db = "agentic_paper_trader_test_alembic_older"
     await _create_database(db)
     try:
@@ -158,9 +159,20 @@ async def test_upgrade_on_older_db_creates_missing_tables():
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("DROP TABLE llm_credentials"))
             await conn.execute(text("DROP TABLE password_reset_tokens"))
+            await conn.execute(text("DROP TABLE kill_switch_events"))
             await conn.execute(
                 text("ALTER TABLE agent_cycles DROP COLUMN status_changed_at")
             )
+            for table, column in (
+                ("agent_cycles", "prompt_version"),
+                ("agent_cycles", "prompt_revision"),
+                ("agent_cycles", "policy_decision"),
+                ("agent_cycles", "policy_result_json"),
+                ("users", "scheduler_enabled"),
+                ("agent_configs", "llm_timeout_seconds"),
+                ("agent_configs", "llm_keep_alive_minutes"),
+            ):
+                await conn.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
         await engine.dispose()
 
         await asyncio.to_thread(_run_alembic_upgrade_head, _database_url(db))

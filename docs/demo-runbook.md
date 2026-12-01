@@ -16,8 +16,9 @@ docker compose --env-file backend/.env up -d postgres redis
 npm run dev        # http://localhost:3000
 ```
 
-Re-run `alembic upgrade head` after pulling a new migration, and `pip install -e ".[dev]"`
-again if it added a dependency (an existing venv won't pick either up on its own).
+Re-run `alembic upgrade head` after pulling a new migration. This PR (#122) adds
+`alembic` as a dependency, so every existing venv needs one `pip install -e ".[dev]"`
+after pulling it — an existing venv won't pick either up on its own.
 
 The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`) and the backend
 allows CORS from `http://localhost:3000`. Every API call carries the Bearer JWT; a 401 redirects to
