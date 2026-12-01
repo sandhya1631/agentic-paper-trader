@@ -37,9 +37,10 @@ export function ReplayCard({ canRun }: { canRun: boolean }) {
   useEffect(() => {
     listStrategies()
       .then((list) => {
-        setStrategies(list);
+        const replayableStrategies = list.filter((item) => item.selectable_mode !== "CUSTOM");
+        setStrategies(replayableStrategies);
         setStrategiesError(null);
-        setStrategy((current) => current || list[0]?.version || "");
+        setStrategy((current) => current || replayableStrategies[0]?.version || "");
       })
       .catch((e) => {
         setStrategies([]);

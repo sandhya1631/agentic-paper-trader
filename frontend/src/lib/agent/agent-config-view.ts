@@ -234,6 +234,15 @@ export function findStrategy(
   return strategies.find((s) => s.version === version);
 }
 
+/** Use the advertised custom-strategy value for the stored CUSTOM + id pair. */
+export function strategySelectionValue(
+  config: Pick<AgentConfig, "strategy_version" | "custom_strategy_id">,
+): string {
+  return config.strategy_version === "CUSTOM" && config.custom_strategy_id
+    ? `CUSTOM:${config.custom_strategy_id}`
+    : config.strategy_version;
+}
+
 /**
  * Select options for the strategy picker: the loaded strategies, always including the
  * agent's current value even if `GET /agent/strategies` failed or hasn't returned it.
@@ -241,11 +250,22 @@ export function findStrategy(
 export function strategySelectOptions(
   strategies: readonly Strategy[],
   current: string,
+  customStrategyId?: string | null,
 ): Strategy[] {
-  if (!current || strategies.some((s) => s.version === current)) return [...strategies];
+  const currentVersion =
+    current === "CUSTOM" && customStrategyId ? `CUSTOM:${customStrategyId}` : current;
+  if (!currentVersion || strategies.some((s) => s.version === currentVersion)) {
+    return [...strategies];
+  }
   return [
     ...strategies,
-    { version: current, revision: "", name: current, summary: "", selectable_mode: "FIXED" },
+    {
+      version: currentVersion,
+      revision: "",
+      name: currentVersion,
+      summary: "",
+      selectable_mode: "FIXED",
+    },
   ];
 }
 

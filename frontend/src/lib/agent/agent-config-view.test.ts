@@ -19,6 +19,8 @@ import {
   normalizeSymbol,
   normalizeWatchlist,
   summarizePreview,
+  strategySelectOptions,
+  strategySelectionValue,
   validateSymbol,
   validateWatchlist,
 } from "./agent-config-view";
@@ -54,6 +56,34 @@ describe("normalizeSymbol / normalizeWatchlist", () => {
 
   it("uppercases, trims and de-dupes in order, dropping blanks", () => {
     expect(normalizeWatchlist(["aapl", " nvda ", "AAPL", "  "])).toEqual(["AAPL", "NVDA"]);
+  });
+});
+
+describe("custom strategy selection values", () => {
+  const customStrategyId = "b07ba326-ba19-4ac6-a5f2-b8fbae9c68fd";
+  const customOption = {
+    version: `CUSTOM:${customStrategyId}`,
+    revision: "custom-1.0.0+v1",
+    name: "Careful momentum",
+    summary: "User-defined strategy",
+    selectable_mode: "CUSTOM",
+    custom_strategy_id: customStrategyId,
+  };
+
+  it("maps the stored CUSTOM and ID to the advertised option", () => {
+    expect(strategySelectionValue({
+      strategy_version: "CUSTOM",
+      custom_strategy_id: customStrategyId,
+    })).toBe(customOption.version);
+    expect(strategySelectOptions([customOption], "CUSTOM", customStrategyId)).toEqual([
+      customOption,
+    ]);
+  });
+
+  it("preserves built-in strategy values", () => {
+    expect(strategySelectionValue({ strategy_version: "S-001", custom_strategy_id: null })).toBe(
+      "S-001",
+    );
   });
 });
 

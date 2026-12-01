@@ -26,6 +26,7 @@ import {
   isNoAgentError,
   normalizeSymbol,
   strategySelectOptions,
+  strategySelectionValue,
   summarizePreview,
   validateSymbol,
   validateWatchlist,
@@ -90,7 +91,7 @@ export function AgentConfigCard({ canEdit }: { canEdit: boolean }) {
     setConfig(cfg);
     setDraftWatchlist(cfg.watchlist);
     setDraftMode(cfg.approval_mode);
-    setDraftStrategy(cfg.strategy_version);
+    setDraftStrategy(strategySelectionValue(cfg));
     setDraftTimeout(String(cfg.llm_timeout_seconds));
     setDraftKeepAlive(String(cfg.llm_keep_alive_minutes));
   }, []);
@@ -231,9 +232,13 @@ export function AgentConfigCard({ canEdit }: { canEdit: boolean }) {
     setSaving(false);
   }
 
-  const strategyOptions = strategySelectOptions(strategies, draftStrategy);
+  const strategyOptions = strategySelectOptions(
+    strategies,
+    draftStrategy,
+    config?.custom_strategy_id,
+  );
   const selectedStrategy = findStrategy(strategyOptions, draftStrategy);
-  const strategyDirty = !!config && draftStrategy !== config.strategy_version;
+  const strategyDirty = !!config && draftStrategy !== strategySelectionValue(config);
   const canSaveStrategy = canEdit && !strategySaving && strategyDirty;
 
   function onStrategyChange(version: string) {
