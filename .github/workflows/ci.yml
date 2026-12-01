@@ -41,6 +41,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e "./backend[dev]"
 
+      - name: Run Alembic migrations (#122)
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/agentic_paper_trader
+        run: |
+          cd backend
+          alembic upgrade head
+          alembic check
+
       - name: Run Backend PyTest Suite
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/agentic_paper_trader

@@ -1,93 +1,14 @@
+"""Idempotent data hygiene that runs at app startup, outside migrations (#122).
+
+Everything here is a data patch, not a schema change — the schema is Alembic's job
+(backend/migrations/). This module used to also hold `ensure_*` column/type patches
+for databases predating a given model field; those are retired now that the
+baseline migration (migrations/versions/20c674679624_baseline.py) covers them, the
+same way for a brand-new database or one those patches already upgraded.
+"""
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
-
-from app.core.constants import DEFAULT_STRATEGY_VERSION
-
-# Revision backfilled onto cycles created before prompt-revision tracking existed —
-# they ran the original S-001 prompt, so they must not take the current revision.
-LEGACY_PROMPT_REVISION = "1.0.0"
-
-
-async def ensure_agent_cycle_prompt_columns(conn: AsyncConnection) -> None:
-    """Add prompt metadata columns to databases created before they were introduced."""
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_cycles "
-            "ADD COLUMN IF NOT EXISTS prompt_version VARCHAR(30) "
-            f"NOT NULL DEFAULT '{DEFAULT_STRATEGY_VERSION}'"
-        )
-    )
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_cycles "
-            "ADD COLUMN IF NOT EXISTS prompt_revision VARCHAR(30) "
-            f"NOT NULL DEFAULT '{LEGACY_PROMPT_REVISION}'"
-        )
-    )
-
-
-async def ensure_cycle_cancelled_status(conn: AsyncConnection) -> None:
-    """Add the cancellation value to databases created before manual cancel support."""
-    await conn.execute(
-        text("ALTER TYPE cyclestatus ADD VALUE IF NOT EXISTS 'CANCELLED'")
-    )
-
-
-async def ensure_agent_cycle_policy_columns(conn: AsyncConnection) -> None:
-    """Add the per-cycle policy audit columns (#121) to pre-existing databases."""
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_cycles "
-            "ADD COLUMN IF NOT EXISTS policy_decision VARCHAR(20)"
-        )
-    )
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_cycles "
-            "ADD COLUMN IF NOT EXISTS policy_result_json JSON"
-        )
-    )
-
-
-async def ensure_agent_cycle_status_changed_at(conn: AsyncConnection) -> None:
-    """Add the status-change timestamp (#211) to pre-existing databases.
-
-    Existing rows stay NULL, which orphan recovery treats as old.
-    """
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_cycles "
-            "ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMP WITH TIME ZONE"
-        )
-    )
-
-
-async def ensure_user_scheduler_column(conn: AsyncConnection) -> None:
-    """Add the per-user scheduler control to databases created before it existed."""
-    await conn.execute(
-        text(
-            "ALTER TABLE users "
-            "ADD COLUMN IF NOT EXISTS scheduler_enabled BOOLEAN "
-            "NOT NULL DEFAULT TRUE"
-        )
-    )
-
-
-async def ensure_kill_switch_event_scope_columns(conn: AsyncConnection) -> None:
-    """Add the user-level kill-switch scope columns to pre-existing databases."""
-    await conn.execute(
-        text(
-            "ALTER TABLE kill_switch_events "
-            "ADD COLUMN IF NOT EXISTS scope VARCHAR(10) NOT NULL DEFAULT 'GLOBAL'"
-        )
-    )
-    await conn.execute(
-        text(
-            "ALTER TABLE kill_switch_events "
-            "ADD COLUMN IF NOT EXISTS target_user_id UUID "
-            "REFERENCES users(id) ON DELETE SET NULL"
-        )
-    )
 
 
 def _token_row_filter(column: str, jsonb_check: str) -> str:
@@ -142,15 +63,4 @@ async def ensure_policy_token_scrubbed(conn: AsyncConnection) -> None:
                     "policy_result_json::jsonb -> 'policy_token' IS NOT NULL",
                 )
             )
-        )
-
-
-async def ensure_agent_config_llm_options(conn: AsyncConnection) -> None:
-    """Add the per-agent Ollama timeout / keep-alive overrides (#203) to old databases.
-
-    Nullable, no default: NULL means "use the server default", so existing agents keep
-    following OLLAMA_TIMEOUT_SECONDS / OLLAMA_KEEP_ALIVE_MINUTES."""
-    for column in ("llm_timeout_seconds", "llm_keep_alive_minutes"):
-        await conn.execute(
-            text(f"ALTER TABLE agent_configs ADD COLUMN IF NOT EXISTS {column} INTEGER")
         )

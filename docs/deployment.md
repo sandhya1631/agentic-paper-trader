@@ -15,17 +15,21 @@ check, pause or roll back the agent during the Sprint 4 trading run (#187).
 |---|---|---|---|
 | Frontend (Next.js) | Vercel | https://agentic-paper-trader.vercel.app | Automatically on every merge to `main` |
 | Backend API (FastAPI) | Render, free tier, Docker, root directory `backend`, health check path `/health` | https://agentic-paper-trader.onrender.com | Automatically on every merge to `main` |
-| Database (Postgres) | Supabase | (no public URL) | Schema changes are applied by the API at startup (below) |
+| Database (Postgres) | Supabase | (no public URL) | Schema changes are applied by `alembic upgrade head`, run by the container's entrypoint before the app starts (below) |
 | Container images | GitHub Container Registry | (via `.github/workflows/cd.yml`) | The CD workflow only publishes images; it does not deploy Render |
 
 - **Render's free tier sleeps** after about 15 minutes without inbound requests. The
   first request after that waits for a cold start (about 30–60 s).
-- **No migrations (#122).** On every start the API runs `create_all` plus the
-  idempotent `ensure_*` patches in `backend/app/db/schema.py` (`ADD COLUMN IF NOT
-  EXISTS`, `ALTER TYPE ... ADD VALUE IF NOT EXISTS`). These only add, so the previous
-  deploy still starts after a rollback. One caveat: rows already written with a newly
-  added enum value (for example a new cycle status) can't be read by older code that
-  doesn't know that value.
+- **Migrations (#122).** `backend/entrypoint.sh` runs `alembic upgrade head` before
+  starting uvicorn (or the Celery worker, which uses the same image and entrypoint) —
+  this is the Docker `ENTRYPOINT`, so it runs on every container start, including
+  every Render deploy. If a migration fails, the entrypoint exits non-zero and the
+  container never starts serving traffic, instead of running against a stale or
+  half-applied schema. The single baseline migration
+  (`backend/migrations/versions/20c674679624_baseline.py`) replaces the old
+  `create_all` + `ensure_*` patches in `backend/app/db/schema.py`, which are retired;
+  it detects whether the database is brand new or was already built by the old path
+  and does the right thing either way.
 
 ## 2. Settings inventory (names only)
 
