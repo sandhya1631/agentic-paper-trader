@@ -10,10 +10,15 @@ paper order → audit result. No Swagger or curl required.
 # Infra (Postgres + Redis) in Docker
 docker compose --env-file backend/.env up -d postgres redis
 # Backend (from backend/, venv interpreter)
+.venv\Scripts\alembic.exe upgrade head
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 # Frontend (from frontend/)
 npm run dev        # http://localhost:3000
 ```
+
+Re-run `alembic upgrade head` after pulling a new migration. This PR (#122) adds
+`alembic` as a dependency, so every existing venv needs one `pip install -e ".[dev]"`
+after pulling it — an existing venv won't pick either up on its own.
 
 The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`) and the backend
 allows CORS from `http://localhost:3000`. Every API call carries the Bearer JWT; a 401 redirects to

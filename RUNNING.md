@@ -92,8 +92,15 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[dev]"
 copy .env.example .env        # then edit DATABASE_URL / JWT_SECRET if needed
+.venv\Scripts\alembic.exe upgrade head
 .venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
+
+Re-run `alembic upgrade head` (from `backend/`) after pulling a new migration.
+This PR (#122) adds `alembic` as a dependency, so every existing venv needs
+one `pip install -e ".[dev]"` after pulling it — an existing venv won't pick
+either up on its own. Without the migration, the API fails at startup
+(e.g. `relation "agent_cycles" does not exist`).
 
 With Postgres up you should see `Application startup complete` (not a traceback).
 

@@ -17,7 +17,6 @@ from app.auth.router import router as auth_router
 from app.broker.router import router as broker_router
 from app.core.config import get_settings
 from app.db import models  # noqa: F401  (registers ORM models on Base.metadata)
-from app.db.base import Base
 from app.db.models import AgentConfig, AgentSchedule, TradingAccount, User
 from app.db.schema import (
     ensure_agent_config_custom_strategy,
@@ -70,18 +69,14 @@ tags_metadata = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # No migrations story yet (Alembic isn't set up) — create tables on startup for local dev.
+    # Schema is Alembic's job now (#122): `alembic upgrade head` runs before this
+    # process starts (backend/entrypoint.sh in Docker; run it yourself for local dev
+    # outside Docker). ensure_policy_token_scrubbed stays here — it's an idempotent
+    # data scrub (not a schema change) meant to run on every boot, not a one-time
+    # migration.
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        await ensure_agent_cycle_prompt_columns(conn)
-        await ensure_cycle_cancelled_status(conn)
-        await ensure_agent_cycle_policy_columns(conn)
-        await ensure_agent_cycle_status_changed_at(conn)
-        await ensure_user_scheduler_column(conn)
-        await ensure_kill_switch_event_scope_columns(conn)
         await ensure_policy_token_scrubbed(conn)
         await ensure_agent_config_llm_options(conn)
-        await ensure_agent_config_custom_strategy(conn)
     # Close out cycles a previous process left in flight (a redeploy or crash mid-cycle,
     # #185) before any tick can run. Agents whose lock another live process holds are
     # skipped; their active-cycle gate recovers them later. Never blocks startup.

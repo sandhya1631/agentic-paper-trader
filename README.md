@@ -64,8 +64,9 @@ The orchestrator tests verify prompt lookup, rejection of unknown strategy IDs, 
 the chosen prompt to the LLM, and persistence of strategy/policy version metadata. The policy
 tests exercise deterministic safety rules independently of the LLM. Orchestrator integration
 tests use the isolated PostgreSQL test database configured by `TEST_DATABASE_URL` (or derived
-from `DATABASE_URL` with a `_test` suffix); never point it at production. Database migrations
-are not configured yet, so deployed schema changes still require a separate migration setup.
+from `DATABASE_URL` with a `_test` suffix); never point it at production. Schema changes are
+managed with Alembic (`backend/migrations/`); run `alembic upgrade head` from `backend/` to
+apply them (Docker/Compose and Render do this automatically via `backend/entrypoint.sh`).
 
 ## Scheduler architecture and testing
 

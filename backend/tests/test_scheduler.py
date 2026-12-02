@@ -122,26 +122,6 @@ async def test_lifespan_starts_scheduler_before_yield_and_stops_it(monkeypatch):
     monkeypatch.setattr(main_module, "engine", engine)
     # Startup recovery (#185) has its own tests; this fake db can't run it.
     monkeypatch.setattr(main_module, "recover_orphaned_cycles", AsyncMock(return_value=[]))
-    monkeypatch.setattr(
-        main_module,
-        "ensure_agent_cycle_prompt_columns",
-        AsyncMock(),
-    )
-    monkeypatch.setattr(
-        main_module,
-        "ensure_agent_cycle_policy_columns",
-        AsyncMock(),
-    )
-    monkeypatch.setattr(
-        main_module,
-        "ensure_user_scheduler_column",
-        AsyncMock(),
-    )
-    monkeypatch.setattr(
-        main_module,
-        "ensure_kill_switch_event_scope_columns",
-        AsyncMock(),
-    )
     scrub_policy_tokens = AsyncMock()
     monkeypatch.setattr(main_module, "ensure_policy_token_scrubbed", scrub_policy_tokens)
     monkeypatch.setattr(
