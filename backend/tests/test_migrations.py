@@ -160,6 +160,10 @@ async def test_upgrade_on_older_db_creates_missing_tables():
             await conn.execute(text("DROP TABLE llm_credentials"))
             await conn.execute(text("DROP TABLE password_reset_tokens"))
             await conn.execute(text("DROP TABLE kill_switch_events"))
+            await conn.execute(text("DROP TABLE custom_strategies CASCADE"))
+            await conn.execute(
+                text("ALTER TABLE agent_configs DROP COLUMN custom_strategy_id")
+            )
             await conn.execute(
                 text("ALTER TABLE agent_cycles DROP COLUMN status_changed_at")
             )

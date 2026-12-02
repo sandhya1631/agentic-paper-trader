@@ -10,6 +10,7 @@ vi.mock("@/lib/agent/agent-config-api", () => ({
   updateAgentConfig: vi.fn(),
   listStrategies: vi.fn(),
   updateAgentStrategy: vi.fn(),
+  createCustomStrategy: vi.fn(),
 }));
 vi.mock("@/lib/meta/meta-api", () => ({ getConstants: vi.fn() }));
 vi.mock("@/lib/agent/observability-api", () => ({ getLlmConfig: vi.fn() }));
@@ -19,6 +20,7 @@ vi.mock("@/lib/market-data/market-data-api", async (importOriginal) => {
 });
 
 import {
+  createCustomStrategy,
   getAgentConfig,
   listStrategies,
   updateAgentConfig,
@@ -38,6 +40,7 @@ const mockBars = vi.mocked(getBars);
 const mockSnapshot = vi.mocked(getSnapshot);
 const mockListStrategies = vi.mocked(listStrategies);
 const mockUpdateStrategy = vi.mocked(updateAgentStrategy);
+const mockCreateCustomStrategy = vi.mocked(createCustomStrategy);
 const mockLlmConfig = vi.mocked(getLlmConfig);
 
 function config(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -52,6 +55,7 @@ function config(overrides: Partial<AgentConfig> = {}): AgentConfig {
     daily_loss_limit: "0.02",
     approval_mode: "REQUIRED",
     enabled: true,
+    custom_strategy_id: null,
     watchlist: ["AAPL", "NVDA", "SPY"],
     llm_timeout_seconds: 180,
     llm_keep_alive_minutes: 10,
@@ -110,6 +114,7 @@ beforeEach(() => {
   mockSnapshot.mockReset();
   mockListStrategies.mockReset();
   mockUpdateStrategy.mockReset();
+  mockCreateCustomStrategy.mockReset();
   mockGetConfig.mockResolvedValue(config());
   mockConstants.mockResolvedValue(CONSTANTS);
   mockSnapshot.mockResolvedValue(snapshot());
@@ -385,6 +390,91 @@ describe("AgentConfigCard", () => {
       await waitFor(() => expect(mockUpdateStrategy).toHaveBeenCalledWith("a1", "S-002"));
       expect((await screen.findByRole("status")).textContent).toMatch(/saved/i);
       expect(saveStrategyButton().disabled).toBe(true); // saved state is the new baseline
+    });
+
+    it("creates, selects, and saves a custom strategy", async () => {
+      const customStrategyId = "b07ba326-ba19-4ac6-a5f2-b8fbae9c68fd";
+      const customOption: Strategy = {
+        version: `CUSTOM:${customStrategyId}`,
+        revision: "custom-1.0.0+v1",
+        name: "Careful momentum",
+        summary: "User-defined strategy",
+        selectable_mode: "CUSTOM",
+        custom_strategy_id: customStrategyId,
+      };
+      mockListStrategies
+        .mockResolvedValueOnce(STRATEGIES)
+        .mockResolvedValueOnce([...STRATEGIES, customOption]);
+      mockCreateCustomStrategy.mockResolvedValue({
+        id: customStrategyId,
+        name: customOption.name,
+        instructions: "Prefer stable momentum with careful risk management.",
+        version: 1,
+        is_active: true,
+      });
+      mockUpdateStrategy.mockResolvedValue(
+        config({ strategy_version: "CUSTOM", custom_strategy_id: customStrategyId }),
+      );
+      render(<AgentConfigCard canEdit />);
+      await screen.findByText("AAPL");
+
+      fireEvent.change(screen.getByLabelText("Custom strategy name"), {
+        target: { value: customOption.name },
+      });
+      fireEvent.change(screen.getByLabelText("Custom strategy instructions"), {
+        target: {
+          value: "Prefer stable momentum with careful risk management.",
+        },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^create custom strategy$/i }));
+
+      expect(await screen.findByText("Custom strategy created.")).toBeTruthy();
+      expect(mockCreateCustomStrategy).toHaveBeenCalledWith(
+        customOption.name,
+        "Prefer stable momentum with careful risk management.",
+      );
+      const select = screen.getByLabelText(/^strategy$/i) as HTMLSelectElement;
+      expect(Array.from(select.options).map((option) => option.value)).toContain(customOption.version);
+      expect(screen.getByRole("option", { name: customOption.name })).toBeTruthy();
+
+      fireEvent.change(select, { target: { value: customOption.version } });
+      expect(screen.getByText("User-defined strategy")).toBeTruthy();
+      fireEvent.click(saveStrategyButton());
+
+      await waitFor(() =>
+        expect(mockUpdateStrategy).toHaveBeenCalledWith(
+          "a1",
+          customOption.version,
+          customStrategyId,
+        ),
+      );
+      await waitFor(() => expect(select.value).toBe(customOption.version));
+      expect(saveStrategyButton().disabled).toBe(true);
+    });
+
+    it("shows the active custom strategy by name after loading its config", async () => {
+      const customStrategyId = "b07ba326-ba19-4ac6-a5f2-b8fbae9c68fd";
+      mockGetConfig.mockResolvedValue(
+        config({ strategy_version: "CUSTOM", custom_strategy_id: customStrategyId }),
+      );
+      mockListStrategies.mockResolvedValue([
+        ...STRATEGIES,
+        {
+          version: `CUSTOM:${customStrategyId}`,
+          revision: "custom-1.0.0+v1",
+          name: "Careful momentum",
+          summary: "User-defined strategy",
+          selectable_mode: "CUSTOM",
+          custom_strategy_id: customStrategyId,
+        },
+      ]);
+      render(<AgentConfigCard canEdit />);
+      await screen.findByText("AAPL");
+
+      const select = screen.getByLabelText(/^strategy$/i) as HTMLSelectElement;
+      expect(select.value).toBe(`CUSTOM:${customStrategyId}`);
+      expect(screen.getByRole("option", { name: "Careful momentum" })).toBeTruthy();
+      expect(saveStrategyButton().disabled).toBe(true);
     });
 
     it("keeps the watchlist editable after a strategy save (#214)", async () => {

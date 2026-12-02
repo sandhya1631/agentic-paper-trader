@@ -23,6 +23,7 @@ const mockGetBars = vi.mocked(getBars);
 const STRATEGIES: Strategy[] = [
   { version: "S-001", revision: "1.5.0", name: "Momentum Confluence", summary: "RSI + SMA.", selectable_mode: "FIXED" },
   { version: "S-002", revision: "2.0.0", name: "RSI & SMA Crossover", summary: "Terser RSI/SMA.", selectable_mode: "FIXED" },
+  { version: "CUSTOM:b07ba326-ba19-4ac6-a5f2-b8fbae9c68fd", revision: "custom-1.0.0+v1", name: "Careful momentum", summary: "User-defined strategy", selectable_mode: "CUSTOM", custom_strategy_id: "b07ba326-ba19-4ac6-a5f2-b8fbae9c68fd" },
 ];
 
 function metrics(overrides: Partial<ReplayMetrics> = {}): ReplayMetrics {
@@ -70,6 +71,7 @@ describe("ReplayCard", () => {
     const select = (await screen.findByLabelText(/^strategy$/i)) as HTMLSelectElement;
     expect(select.value).toBe("S-001");
     expect(Array.from(select.options).map((o) => o.value)).toEqual(["S-001", "S-002"]);
+    expect(screen.queryByRole("option", { name: "Careful momentum" })).toBeNull();
     expect(screen.getByText("RSI + SMA.")).toBeTruthy();
   });
 
