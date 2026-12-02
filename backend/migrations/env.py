@@ -31,9 +31,10 @@ if config.config_file_name is not None:
 # pointing at a disposable database), which takes priority. Using attributes here
 # rather than set_main_option avoids both writing to the same store and one
 # overwriting the other depending on call order.
-config.set_main_option(
-    "sqlalchemy.url", config.attributes.get("sqlalchemy.url") or get_settings().database_url
-)
+database_url = config.attributes.get("sqlalchemy.url") or get_settings().database_url
+# ConfigParser treats percent signs as interpolation syntax; preserve URL-encoded
+# credentials such as %2A when storing the connection URL.
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

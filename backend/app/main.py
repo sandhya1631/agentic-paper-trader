@@ -18,17 +18,7 @@ from app.broker.router import router as broker_router
 from app.core.config import get_settings
 from app.db import models  # noqa: F401  (registers ORM models on Base.metadata)
 from app.db.models import AgentConfig, AgentSchedule, TradingAccount, User
-from app.db.schema import (
-    ensure_agent_config_custom_strategy,
-    ensure_agent_config_llm_options,
-    ensure_agent_cycle_policy_columns,
-    ensure_agent_cycle_prompt_columns,
-    ensure_agent_cycle_status_changed_at,
-    ensure_cycle_cancelled_status,
-    ensure_kill_switch_event_scope_columns,
-    ensure_policy_token_scrubbed,
-    ensure_user_scheduler_column,
-)
+from app.db.schema import ensure_policy_token_scrubbed
 from app.db.session import AsyncSessionLocal, engine, get_db
 from app.llm.base import LLMUnavailableError
 from app.llm.router import router as llm_router
@@ -76,7 +66,6 @@ async def lifespan(app: FastAPI):
     # migration.
     async with engine.begin() as conn:
         await ensure_policy_token_scrubbed(conn)
-        await ensure_agent_config_llm_options(conn)
     # Close out cycles a previous process left in flight (a redeploy or crash mid-cycle,
     # #185) before any tick can run. Agents whose lock another live process holds are
     # skipped; their active-cycle gate recovers them later. Never blocks startup.

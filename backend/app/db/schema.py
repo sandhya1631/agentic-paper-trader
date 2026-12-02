@@ -64,14 +64,3 @@ async def ensure_policy_token_scrubbed(conn: AsyncConnection) -> None:
                 )
             )
         )
-
-
-async def ensure_agent_config_custom_strategy(conn: AsyncConnection) -> None:
-    """Add the optional custom strategy assignment to existing agent tables."""
-    await conn.execute(
-        text(
-            "ALTER TABLE agent_configs "
-            "ADD COLUMN IF NOT EXISTS custom_strategy_id UUID "
-            "REFERENCES custom_strategies(id) ON DELETE RESTRICT"
-        )
-    )
