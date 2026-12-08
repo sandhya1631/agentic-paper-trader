@@ -1,53 +1,66 @@
 # Agentic Paper Trader
 
-An autonomous software engineering framework connecting Large Language Models (LLMs) to financial paper trading sandbox APIs via deterministic tool calling, quantitative safety boundaries, and full audit logging.
+An autonomous software engineering framework connecting Large Language Models (LLMs) to financial paper trading sandbox APIs via validated JSON decisions, deterministic risk policies, and full audit logging.
 
 > **Running it locally?** See [RUNNING.md](RUNNING.md) for a tested, full-stack quickstart (frontend + backend + PostgreSQL).
 
 ## The Problem
-The Human Retail Problem	The AI Problem
-Many retail day-traders lose money due to emotional trading and lack of systematic risk management.	LLMs are generative and probabilistic: they hallucinate numbers, miscalculate portfolio math, and suffer catastrophic errors if allowed to trade unchecked.
-Real-time market data is overwhelming; retail investors lack the tools to track indicators, news, and positions simultaneously.	No existing consumer tool bridges natural-language reasoning with zero-trust safety checks.
+| The Human Retail Problem | The AI Problem |
+|---|---|
+| Many retail day-traders lose money due to emotional trading and lack of systematic risk management. | LLMs are generative and probabilistic: they hallucinate numbers, miscalculate portfolio math, and suffer catastrophic errors if allowed to trade unchecked. |
+| Real-time market data is overwhelming; retail investors lack the tools to track indicators, news, and positions simultaneously. | No existing consumer tool bridges natural-language reasoning with zero-trust safety checks. |
 
 ## The Vision
-Democratized, Autonomous, & Transparent Wealth Intelligence
-Long-Term Vision: A fully self-driving, personal hedge fund engine for everyday individuals.
-Multimodal: An autonomous agent that reads earnings call transcripts, and live price action simultaneously.  
-Explainable AI : Every single transaction is fully transparent giving everyday people the institutional-grade risk discipline.
+**Democratized, autonomous and transparent wealth intelligence.**
+
+- **Long-term vision:** a fully self-driving, personal hedge-fund engine for everyday individuals.
+- **Multimodal:** an autonomous agent that reads earnings-call transcripts and live price action simultaneously.
+- **Explainable AI:** every transaction is fully transparent, giving everyday people institutional-grade risk discipline.
 
 ## Architecture: Three Layers
 
-Layer 1 — Context
-Real 5-minute price bars
-Pre-calculated technical indicators (14-period RSI, 20-period SMA) using Python math libraries
+**Layer 1 — Context (code only).** Real 5-minute IEX price bars from Alpaca, plus
+pre-calculated indicators (14-period RSI, 20- and 50-period SMA, MACD, 14-period ATR,
+relative volume and a trend regime), and the live paper account: cash, positions, open
+orders and the market clock.
 
-Layer 2 — Probabilistic Reasoning (The Agent)
-Evaluates synthesized market context against strategy instructions
-Emits structured JSON tool calls (place_order, hold)
+**Layer 2 — Probabilistic reasoning (the agent).** The LLM (local Ollama, or Claude or
+OpenAI with schema-forced output) weighs that context against the selected strategy and
+returns one JSON decision: `{symbol, action: BUY|SELL|HOLD, quantity, reasoning}`. Code
+validates it; one repair re-prompt, then the cycle fails as `LLM_OUTPUT_INVALID`.
 
-Layer 3 — Deterministic Execution & Safety Boundary
-Code-level validation: rejects any order that violates capital caps (max 10% of portfolio) or trading hours
-Dispatches approved orders to the Trading API
+**Layer 3 — Deterministic execution and safety boundary.** Before any order, code re-reads
+the live account and runs eleven hardcoded risk policies (P-001…P-012: paper account only,
+kill switch, market hours, data freshness, watchlist, per-symbol allocation ≤ 10% of equity,
+cash reserve, no shorting, no duplicate open order, daily loss limit, daily order cap). Any
+failure denies the trade. Only allowed trades reach the broker gateway, which submits them to
+the Alpaca **paper** API.
 
 ## Core Features
-- Deterministic Technical Analysis: Computes SMA and RSI using pure Python mathematical routines.
-- LLM Function Calling: Uses typed JSON schemas to propose actions (Buy, Sell, Hold).
-- Safety & Risk Guardrails: Hardcoded validation rules prevent over-allocation and invalid trades.
-- Full Observability: PostgreSQL audit trail and React web dashboard displaying live decisions and rationale.
+- Deterministic technical analysis: indicators computed in Python/Pandas, never by the model.
+- Structured decisions: the model returns one typed JSON proposal (BUY, SELL or HOLD); there is
+  no native tool calling.
+- Safety and risk guardrails: hardcoded policies, approval modes (OBSERVE_ONLY, REQUIRED with
+  human approval, AUTO) and an admin kill switch.
+- Full observability: a PostgreSQL audit trail of every cycle (snapshot, prompt, reasoning,
+  policy results, approval, broker outcome) and a Next.js dashboard.
 
 ## Versioning and testing
 
 Strategy versions identify immutable system prompts. Each agent config selects a registered ID
-(currently `S-001`); the ORM rejects unknown IDs when a config is created or updated, and the
-cycle runner resolves that ID before invoking the LLM. To change strategy behavior, add a new
-entry (for example, `S-002`) in `backend/app/agent/prompt.py` and explicitly move agents to it.
+(`S-001`…`S-007`, or `DYNAMIC`, which picks one per cycle from data quality, regime and relative
+volume; chosen in Settings); the ORM rejects unknown IDs when a config is created or updated, and
+the cycle runner resolves that ID before invoking the LLM. To change strategy behavior, add a new
+entry (for example, `S-008`) in `backend/app/agent/prompt.py` and explicitly move agents to it.
 Do not edit an existing version's prompt in place: completed cycles retain the prompt and
 snapshot used to produce their decisions.
 
 Each cycle's saved `snapshot_json` includes the selected strategy version and the current
 deterministic risk-policy version (`POLICY_VERSION`). These are distinct: changing the prompt
-does not change risk rules. The policy version is a ruleset stamp, not evidence that the policy
-evaluator was run for that cycle; the current cycle runner does not invoke policy evaluation.
+does not change risk rules. The policy version is a ruleset stamp; whether the policies actually
+ran is recorded per cycle (`policy_decision` and `policy_result_json`): AUTO runs them once before
+submitting, REQUIRED runs a preview and then the binding check on approval, and HOLD and
+OBSERVE_ONLY cycles run none.
 Snapshots also record model-input observability: context and system-prompt character counts,
 approximate input tokens, symbols and bars used, and account-data status. These measurements
 support context-window tuning without adding bookkeeping fields to the model prompt.
@@ -75,7 +88,7 @@ There are two ways to schedule cycles:
 - **Global interval:** `SCHEDULER_ENABLED=true` starts a global job at
   `SCHEDULER_INTERVAL_MINUTES` (default: 15). Each tick processes enabled agents that do not
   have an individual schedule.
-- **Per-agent interval:** the authenticated `POST /agent/scheduler/start` endpoint accepts
+- **Per-agent interval:** the `POST /agent/scheduler/start` endpoint (OPERATOR or ADMIN) accepts
   `{"agent_id":"<uuid>","interval_minutes":5}`. It creates/updates a recurring schedule for
   that user's enabled agent. The first run is after the requested interval, not immediately.
   Schedules are stored in PostgreSQL and restored at app startup. Stop one with
@@ -91,7 +104,9 @@ schedule or `limit` to choose 1–100 entries. Redis retains the last 100 tick r
 scheduler/schedule for up to 30 days.
 
 The global kill switch is available at `GET /agent/kill-switch` and `PUT /agent/kill-switch`
-with `{"enabled":true}` or `{"enabled":false}`. Both endpoints require the `ADMIN` role.
+with `{"enabled":true,"reason":"..."}` (a reason is required to turn it on) or
+`{"enabled":false}`. Both endpoints require the `ADMIN` role. Every change is logged with its
+reason; `GET /agent/kill-switch/events` lists the history.
 Its API-managed state is stored in PostgreSQL and applies to all scheduled cycles and trade
 policy checks. The execution gateway and direct `POST /api/v1/broker/orders` endpoint both
 enforce the switch immediately before order submission.
@@ -125,9 +140,11 @@ Alpaca keys are used for scheduler market-hours checks; order execution uses the
 connected, encrypted paper-account credentials.
 
 Run one-off cycles immediately with `POST /agent/cycles/run`; that is separate from starting
-a recurring schedule. Scheduled ticks are dispatched through Celery to workers using Redis.
-When running multiple API instances, Redis-based interval deduplication prevents each instance
-from enqueueing the same scheduled tick. Cycle, approval, and broker-order outcomes remain
+a recurring schedule. With the default `SCHEDULER_EXECUTOR=celery`, scheduled ticks are
+dispatched through Celery to workers using Redis; when running multiple API instances,
+Redis-based interval deduplication prevents each instance from enqueueing the same scheduled
+tick. With `SCHEDULER_EXECUTOR=inline` (used in production, which has no paid worker) the API
+process runs each tick itself. Cycle, approval, and broker-order outcomes remain
 persisted in PostgreSQL.
 
 Run the scheduler tests from the repository root:
@@ -146,16 +163,20 @@ access and valid Alpaca market-data credentials are configured. Keep the interva
 1 minute; one backend worker/instance is required.
 
 ## Tech Stack
-- Language: Python 3.11+
-- API: FastAPI
-- Broker Integration: alpaca-py (Alpaca Paper Trading API)
-- Market Data / Math: Pandas
-- LLM / Agent Reasoning: Cloud-hosted LLM API (structured JSON tool calling), with local Ollama fallback planned as a stretch goal
-- Database: PostgreSQL / SQLAlchemy
-- Frontend: React, Recharts
-- Testing: PyTest (safety guardrail verification)
+- Language: Python 3.11+ (backend), TypeScript (frontend)
+- API: FastAPI, Pydantic v2
+- Broker integration: Alpaca Paper Trading API through an async httpx client (account,
+  positions, orders, clock); alpaca-py for historical bars
+- Market data / math: Pandas
+- LLM / agent reasoning: a provider factory with local Ollama (default `llama3.1`), Anthropic
+  Claude or OpenAI (`LLM_PROVIDER`); users can also connect their own Claude or OpenAI key
+- Scheduling: APScheduler in the API, with a Celery worker and Redis, or inline
+- Database: PostgreSQL 16, async SQLAlchemy 2, Alembic migrations
+- Frontend: Next.js 15 (App Router), React 19, Tailwind CSS v4, Recharts
+- Testing: pytest on real PostgreSQL (including an illegal-order suite that asserts zero broker
+  submits), Vitest
 - DevOps: Docker & Docker Compose
-- CI/CD: GitHub Actions
+- CI/CD: GitHub Actions (CI on every pull request to `main`; Vercel and Render deploy `main`)
 
 ## Deployment
 

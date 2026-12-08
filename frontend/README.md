@@ -1,11 +1,18 @@
 # Agentic Paper Trader — Frontend
 
 Operator console for the autonomous LLM paper-trading agent. Built with
-**Next.js 15** (App Router, TypeScript) and **Tailwind CSS v4**.
+**Next.js 15** (App Router, TypeScript), **React 19**, **Tailwind CSS v4** and
+**Recharts**.
 
-This is the UI scaffold from Story 0.1.1 ([#15](https://github.com/sandhya1631/agentic-paper-trader/issues/15)):
-a navigation header, a persistent sidebar, and base theme styling. Live data,
-charts, and the API client arrive in later stories.
+Pages: sign-in (login, register, forgot and reset password), the Dashboard
+(equity chart, holdings, purchase and sale history, recent decisions), Market
+(price and indicator charts), Approvals (pending trades with a policy preview),
+Positions (open positions, open orders, a manual paper-order ticket), the Audit
+Trail (each cycle's snapshot, reasoning, policy results, approval and broker
+outcome) and Settings (Alpaca and AI provider keys, agent configuration,
+strategy, replay, Trigger Now, the autonomous schedule and the kill switch).
+Every page except sign-in needs the backend: start it first (see
+[`RUNNING.md`](../RUNNING.md)).
 
 ## Prerequisites
 
@@ -37,6 +44,10 @@ To use a different port:
 npm run dev -- -p 3001
 ```
 
+The backend's CORS allow-list contains only `http://localhost:3000` by default, so
+on another port (or on `127.0.0.1`) every API call fails with "Failed to fetch"
+until you add that origin to `CORS_ALLOWED_ORIGINS` in `backend/.env`.
+
 ## 3. Production build & run
 
 Build an optimized production bundle and serve it:
@@ -54,11 +65,12 @@ npm run lint
 
 ## 5. Test
 
-The API client is covered by unit tests (Vitest):
+Unit and component tests run on Vitest:
 
 ```bash
-npm test            # run once
-npm run test:watch  # watch mode
+npm test               # run once
+npm run test:watch     # watch mode
+npm run test:coverage  # with coverage (what CI runs)
 ```
 
 ## Environment configuration
@@ -83,6 +95,7 @@ cp .env.example .env.local   # then edit NEXT_PUBLIC_API_BASE_URL
 | `npm run typecheck`  | Type-check with `tsc --noEmit`.               |
 | `npm test`           | Run the unit test suite (Vitest).             |
 | `npm run test:watch` | Run tests in watch mode.                       |
+| `npm run test:coverage` | Run the tests with coverage.               |
 
 ## Project structure
 
@@ -90,30 +103,30 @@ cp .env.example .env.local   # then edit NEXT_PUBLIC_API_BASE_URL
 frontend/
 ├─ src/
 │  ├─ app/
-│  │  ├─ layout.tsx          # App shell: sidebar + header + <main>
-│  │  ├─ globals.css         # Tailwind + design-system theme tokens
-│  │  ├─ page.tsx            # Dashboard (scaffold)
-│  │  ├─ positions/page.tsx  # Placeholder route
-│  │  ├─ audit/page.tsx      # Placeholder route
-│  │  └─ settings/page.tsx   # Placeholder route
+│  │  ├─ layout.tsx            # Root layout
+│  │  ├─ globals.css           # Tailwind v4 + design-system theme tokens (@theme)
+│  │  ├─ (app)/                # Signed-in pages: sidebar + header shell, auth guard
+│  │  │  ├─ page.tsx           # Dashboard
+│  │  │  ├─ market/            # Price & indicator charts
+│  │  │  ├─ approvals/         # Pending trades (REQUIRED mode)
+│  │  │  ├─ positions/         # Positions, open orders, manual order ticket
+│  │  │  ├─ audit/             # Audit trail (cycle timeline)
+│  │  │  └─ settings/          # Keys, agent config, strategy, schedule, kill switch
+│  │  └─ (auth)/               # login, register, forgot-password, reset-password
 │  ├─ components/
-│  │  ├─ header.tsx          # Top navigation header
-│  │  ├─ sidebar.tsx         # Persistent navigation sidebar
-│  │  ├─ page-placeholder.tsx
-│  │  └─ icons.tsx           # Inline SVG icon set
-│  └─ lib/
-│     ├─ nav.ts              # Shared navigation config
-│     ├─ api/
-│     │  ├─ client.ts        # Centralized fetch client + auth interceptors (#16)
-│     │  ├─ config.ts        # API base URL from env
-│     │  ├─ errors.ts        # ApiError
-│     │  ├─ index.ts         # Public API surface (@/lib/api)
-│     │  └─ client.test.ts   # Vitest: Bearer injection + 401 handling
-│     └─ auth/
-│        ├─ token-store.ts   # JWT token get/set/clear (localStorage-backed)
-│        ├─ token-store.test.ts
-│        ├─ auth-api.ts      # login / register / logout seam for #18
-│        └─ auth-api.test.ts
+│  │  ├─ header.tsx, sidebar.tsx, auth-guard.tsx, icons.tsx
+│  │  ├─ dashboard/ market/ approvals/ positions/ audit/ settings/ auth/
+│  │  │                        # One "use client" view per page, plus its cards
+│  │  ├─ observability/        # LLM health pill, scheduler activity
+│  │  └─ ui/                   # Shared badges, stat cards, tables, refresh toggle
+│  └─ lib/                     # React-free logic and typed API wrappers
+│     ├─ api/                  # Fetch client: Bearer injection, global 401 handling
+│     ├─ auth/                 # Token store (localStorage) and auth calls
+│     ├─ accounts/ agent/ approvals/ broker/ market-data/ meta/ portfolio/
+│     │                        # <feature>-api.ts wrappers and view helpers
+│     ├─ hooks/                # Polling hook
+│     ├─ nav.ts                # Navigation entries
+│     └─ format.ts             # Number, money and date formatting
 ├─ .env.example
 ├─ next.config.ts
 ├─ package.json
@@ -133,20 +146,16 @@ frontend/
   credentials error, so it does **not** clear the session or fire the handler.
 
 ```ts
-import { api, login, logout, setUnauthorizedHandler } from "@/lib/api";
+import { api, login, logout } from "@/lib/api";
 
-// Auth seam wired to the login UI in #18:
-await login({ username, password }); // POSTs /auth/login, stores the JWT
-const portfolio = await api.get("/portfolio"); // Bearer token attached
-await api.post("/orders", { symbol: "AAPL", qty: 1 });
-logout(); // clears the token
-
-// Wire a global redirect on 401 once the login route exists:
-setUnauthorizedHandler(() => { /* router.push("/login") */ });
+await login({ email, password });                // POSTs /auth/login, stores the JWT
+const config = await api.get("/agent/config");   // Bearer token attached
+logout();                                        // clears the token
 ```
 
-> Endpoint paths and payload shapes in `auth-api.ts` are provisional and will be
-> confirmed alongside the backend auth work in #18.
+Pages don't call `api` directly: each feature has a typed wrapper in
+`src/lib/<feature>/*-api.ts` (for example `lib/agent/agent-config-api.ts`). A 401
+on any signed-in page clears the token and sends the user to `/login`.
 
 ## Notes
 

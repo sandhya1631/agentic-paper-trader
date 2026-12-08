@@ -57,7 +57,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-5}
-      # Inside Compose the backend reaches Ollama by service name, not localhost.
+      # Inside Compose the backend reaches the host's Ollama via host.docker.internal, not localhost.
       LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
       LLM_SERVER_KEY_FALLBACK: ${LLM_SERVER_KEY_FALLBACK:-true}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
