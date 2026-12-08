@@ -169,8 +169,8 @@ the one-step return is an evaluation signal, not a production backtest because
 it does not model fills, spread, slippage, commissions, sizing, or multi-period
 portfolio state.
 
-The evaluator is also exposed as the authenticated `POST /agent/replay`
-endpoint. Submit `strategy_version` and 1-100 historical samples containing
+The evaluator is also exposed as the `POST /agent/replay` endpoint, for OPERATOR
+and ADMIN users only (#222), because each sample costs one paid LLM call. Submit `strategy_version` and 1-100 historical samples containing
 `symbols` and `bars_per_symbol`; optional account state and `next_prices` enable
 more realistic decisions and one-step return metrics. Each symbol is limited to
 1,000 bars. The endpoint returns replay metrics and performs no database writes,
@@ -179,12 +179,13 @@ so Ollama must be running for the default local configuration.
 
 #### Install & verify the local LLM
 
-The project's `docker-compose.yml` runs Ollama as a service (reachable from the backend
-container at `http://ollama:11434`). Pull the model and verify connectivity:
+Ollama runs on the host; `docker-compose.yml` has no Ollama service. The containerized
+backend and worker reach it at `http://host.docker.internal:11434` (their Compose default),
+and a backend run on the host uses `OLLAMA_BASE_URL=http://localhost:11434` (the
+`.env.example` value). Pull the model and verify connectivity:
 
 ```bash
-docker compose up -d ollama
-docker compose exec ollama ollama pull llama3.1
+ollama pull llama3.1
 
 # Active health probe (503 if unreachable):
 curl "http://localhost:8000/llm/health?probe=true"
@@ -192,9 +193,6 @@ curl "http://localhost:8000/llm/health?probe=true"
 # Or run the standalone verifier (reachable + model available + a live generation):
 python scripts/verify_llm.py
 ```
-
-Running Ollama natively instead of via Compose? Set `OLLAMA_BASE_URL=http://localhost:11434`
-for local dev (or `http://host.docker.internal:11434` from a container reaching the host).
 
 ### Encrypted Alpaca Credential Vault
 

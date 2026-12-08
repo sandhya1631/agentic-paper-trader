@@ -16,9 +16,11 @@ docker compose --env-file backend/.env up -d postgres redis
 npm run dev        # http://localhost:3000
 ```
 
-Re-run `alembic upgrade head` after pulling a new migration. This PR (#122) adds
-`alembic` as a dependency, so every existing venv needs one `pip install -e ".[dev]"`
-after pulling it — an existing venv won't pick either up on its own.
+Re-run `alembic upgrade head` after pulling a new migration. Alembic arrived with #122
+(Dec 1), so a venv created before then needs one `pip install -e ".[dev]"` to get it.
+
+Scheduled ticks need either a Celery worker (the default `SCHEDULER_EXECUTOR=celery`; see
+`RUNNING.md`) or `SCHEDULER_EXECUTOR=inline` in `backend/.env`, which runs them inside the API.
 
 The frontend reads `NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`) and the backend
 allows CORS from `http://localhost:3000`. Every API call carries the Bearer JWT; a 401 redirects to
@@ -45,9 +47,18 @@ allows CORS from `http://localhost:3000`. Every API call carries the Bearer JWT;
 - Open **Settings** → *Alpaca paper account* → paste your Alpaca **paper** API key + secret → **Connect account**.
 - Keys are encrypted at rest and never shown again. Dashboard/Positions now show live data.
 
-## 3. See the portfolio (Dashboard / Positions)
-- **Dashboard**: equity, cash, buying power, daily P/L, agent state, recent decisions.
+## 3. See the portfolio (Dashboard / Market / Positions)
+- **Dashboard**: equity, cash, buying power, daily P/L, an equity chart, holdings, the purchase
+  and sale history read from Alpaca (each agent order links to its cycle in the audit trail), and
+  recent decisions.
+- **Market**: price and indicator charts for the watchlist, i.e. what the agent sees.
 - **Positions**: open positions with unrealized-P/L badges and open orders.
+
+## 3b. Configure the agent (Settings)
+- **AI provider key** (optional): connect your own Claude or OpenAI key; cycles then use it
+  instead of the server's key.
+- **Agent configuration** (OPERATOR or ADMIN): strategy (S-001…S-007 or DYNAMIC), watchlist and
+  approval mode (OBSERVE_ONLY, REQUIRED or AUTO). Every change is written to the audit log.
 
 ## 4. Trigger a cycle (Settings → Trigger Now)
 - Click **Trigger Now** (OPERATOR or ADMIN; see step 1). This runs one agent cycle: market data →
@@ -72,10 +83,14 @@ allows CORS from `http://localhost:3000`. Every API call carries the Bearer JWT;
   the skip as expected behavior. Ticks are also skipped (`owner_not_operator`) if the owner has
   since been demoted to VIEWER.
 - **Kill switch** (Settings, **admin only**): visible once the user is ADMIN (step 1). Enabling it
-  blocks all order dispatch server-side; approving a trade while it's on returns a blocked result.
+  requires a reason and blocks all order dispatch server-side; approving a trade while it's on
+  returns a blocked result. Every change is logged with its reason, and admins see the history in
+  Settings (#169).
 
-## Known scope / deferred
-- **Approval mode is REQUIRED** by default and cannot be changed from the UI — there is no
-  agent-config endpoint yet. Hands-off **AUTO** mode and watchlist editing would need a new backend
-  endpoint (out of Sprint 3 frontend scope).
-- The kill-switch toggle sends `{enabled}` only; a server-side **reason/audit** is future work (#72).
+## Known scope / limitations
+- There is no role-management UI: promote users in SQL (step 1).
+- New agents start in **REQUIRED** approval mode; switch to AUTO in Settings for hands-off trading.
+- P-007 caps each symbol's allocation, but total exposure across symbols isn't capped (#156).
+- The manual order ticket on Positions is a human override: it checks only the kill switch, not
+  the risk policies.
+- Orders are paper only (Alpaca paper API; a paper-URL guard and a database check enforce it).

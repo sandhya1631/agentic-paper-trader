@@ -23,8 +23,9 @@ the venv-activation path are Windows-specific.
 
 ## 1. Frontend (standalone — no backend required)
 
-The UI renders on its own; live data calls fail quietly until the backend is up,
-so this is the fastest way to click through the app.
+The dev server starts on its own, but every page except the sign-in pages needs
+the backend (step 3): without it you can't sign in, and the auth guard sends you
+back to `/login`.
 
 ```powershell
 cd frontend
@@ -36,17 +37,21 @@ Open **http://localhost:3000**. The dev server hot-reloads on save.
 
 ### Routes
 
-| Route        | Page                          |
-| ------------ | ----------------------------- |
-| `/`          | Dashboard (scaffold)          |
-| `/positions` | Positions (placeholder)       |
-| `/audit`     | Audit trail (placeholder)     |
-| `/settings`  | Settings (placeholder)        |
-| `/login`     | Login                         |
-| `/register`  | Register                      |
+| Route              | Page                                                              |
+| ------------------ | ----------------------------------------------------------------- |
+| `/`                | Dashboard: equity chart, holdings, purchase and sale history, recent decisions |
+| `/market`          | Market: price and indicator charts                                |
+| `/approvals`       | Approvals: pending trades with a policy preview (REQUIRED mode)   |
+| `/positions`       | Positions: open positions, open orders, manual paper-order ticket |
+| `/audit`           | Audit Trail: each cycle's snapshot, reasoning, policies and outcome |
+| `/settings`        | Settings: keys, agent configuration, strategy, schedule, kill switch |
+| `/login`           | Login                                                             |
+| `/register`        | Register                                                          |
+| `/forgot-password` | Request a password-reset link (written to the API log, no email)  |
+| `/reset-password`  | Set a new password from that link                                 |
 
-The `(app)` routes share the sidebar + header shell; `/login` and `/register`
-use a separate bare `(auth)` layout.
+The `(app)` routes share the sidebar + header shell and the auth guard; the
+sign-in pages use a separate bare `(auth)` layout.
 
 ## 2. Infrastructure (via Docker Compose)
 
@@ -62,10 +67,11 @@ Verify the daemon is reachable first with `docker info` (if it errors with
 `npipe:////./pipe/dockerDesktopLinuxEngine ... cannot find the file`, Docker
 Desktop isn't started yet).
 
-Pull the configured local model once:
+Compose has no Ollama service: Ollama runs on the host. Pull the configured
+local model there once:
 
 ```powershell
-docker compose exec ollama ollama pull llama3.1
+ollama pull llama3.1
 ```
 
 The Compose stack persists PostgreSQL and Redis data in `postgres_data` and
@@ -97,10 +103,9 @@ copy .env.example .env        # then edit DATABASE_URL / JWT_SECRET if needed
 ```
 
 Re-run `alembic upgrade head` (from `backend/`) after pulling a new migration.
-This PR (#122) adds `alembic` as a dependency, so every existing venv needs
-one `pip install -e ".[dev]"` after pulling it — an existing venv won't pick
-either up on its own. Without the migration, the API fails at startup
-(e.g. `relation "agent_cycles" does not exist`).
+Alembic arrived with #122 (Dec 1), so a venv created before then needs one
+`pip install -e ".[dev]"` to get it. Without the migration, the API fails at
+startup (e.g. `relation "agent_cycles" does not exist`).
 
 With Postgres up you should see `Application startup complete` (not a traceback).
 
@@ -128,9 +133,13 @@ In Swagger, use this order:
    `GET /agent/scheduler/logs?schedule_id=<schedule_id>`.
 8. Stop it with `POST /agent/scheduler/{schedule_id}/stop`.
 
-The schedule endpoint only registers APScheduler. APScheduler uses Redis to
-deduplicate and enqueue the Celery task; the worker then loads the schedule
-from PostgreSQL and runs the cycle. All three layers must be available.
+The schedule endpoint only registers APScheduler. With the default
+`SCHEDULER_EXECUTOR=celery`, APScheduler uses Redis to deduplicate and enqueue
+the Celery task; the worker then loads the schedule from PostgreSQL and runs the
+cycle, so all three layers must be available. With `SCHEDULER_EXECUTOR=inline`
+(#184; what production uses) the API process runs each tick itself and no worker
+is needed. Either way, ticks skip while the market is closed or the kill switch
+is on.
 
 If the API log shows
 `redis.exceptions.TimeoutError: Timeout connecting to server`, Redis is not
